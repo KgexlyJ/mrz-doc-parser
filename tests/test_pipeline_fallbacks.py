@@ -187,7 +187,7 @@ def test_full_page_multipass_fallback_recovers_checksums(tmp_path: Path) -> None
     def staged_recognize(_image):
         nonlocal call_count
         call_count += 1
-        if call_count <= 8:
+        if call_count <= 10:
             return bad_boxes
         return clean_boxes
 
@@ -198,10 +198,43 @@ def test_full_page_multipass_fallback_recovers_checksums(tmp_path: Path) -> None
     ):
         result = pipeline.parse_image(img_path, use_llm=False)
 
-    assert call_count == 9
+    assert call_count == 11
     assert result.mrz is not None
     assert result.mrz.checksums_valid is True
     assert result.validation.is_valid is True
     assert any(
         "Multi-pass deterministic fallback (full_multipass_otsu)" in c for c in result.validation.corrections
     )
+
+
+def test_glare_and_shadow_suppression_real_ocr_on_laminated_mrz(tmp_path: Path) -> None:
+    img_path = tmp_path / "glare_shadow_passport.png"
+    l1, l2 = render_synthetic_passport(img_path)
+
+    img = cv2.imread(str(img_path))
+    assert img is not None
+    h, w = img.shape[:2]
+    yy, xx = np.mgrid[0:h, 0:w]
+
+    # Strong uneven ambient light (bright left -> deep shadow right)
+    ambient = np.tile(np.linspace(1.0, 0.14, w, dtype=np.float32), (h, 1))
+    degraded = img.astype(np.float32) * ambient[:, :, None]
+
+    # Specular lamination glare hotspots across the MRZ zone
+    blob1 = np.exp(-(((xx - 260.0) / 140.0) ** 2 + ((yy - 635.0) / 45.0) ** 2))
+    blob2 = np.exp(-(((xx - 520.0) / 160.0) ** 2 + ((yy - 690.0) / 45.0) ** 2))
+    glare_mask = np.clip(0.92 * np.maximum(blob1, blob2), 0.0, 0.92)
+    degraded = degraded * (1.0 - glare_mask[:, :, None]) + 252.0 * glare_mask[:, :, None]
+    degraded_u8 = np.clip(degraded, 0, 255).astype(np.uint8)
+    cv2.imwrite(str(img_path), degraded_u8)
+
+    pipeline = build_default_pipeline()
+    result = pipeline.parse_image(img_path, use_llm=False)
+
+    assert result.mrz is not None
+    assert result.mrz.checksums_valid is True
+    assert result.mrz.raw_lines == [l1, l2]
+    assert result.fields.surname == "IVANOV"
+    assert result.fields.full_document_number == "751234567"
+    assert result.validation.is_valid is True
+    assert result.validation.used_llm is False

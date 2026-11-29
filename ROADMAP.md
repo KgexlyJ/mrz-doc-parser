@@ -42,7 +42,7 @@ Development plan for evolving the CLI parser into an autonomous hotel check-in w
 - [x] **Direct USB Camera Capture (`cv2.VideoCapture`):** Support standard UVC document and web cameras.
 - [x] **Zero-Click Auto-Trigger:** Motion detection + Laplacian focus variance check over 400 ms stable window.
 - [x] **Document Presence Gate:** Contour detection and aspect-ratio validation (TD3 passport ~1.4, TD1 ID ~1.58, minimum bounding box area > 20% of frame) to prevent false triggers on static empty desks.
-- [ ] **Adaptive Glare & Shadow Suppression:** Local adaptive thresholding (`cv2.adaptiveThreshold` / Sauvola) on MRZ crop to recover text from shiny passport lamination and uneven ambient light.
+- [x] **Adaptive Glare & Shadow Suppression:** Local adaptive thresholding (`cv2.adaptiveThreshold` / Sauvola) on MRZ crop to recover text from shiny passport lamination and uneven ambient light.
 - [ ] **Multi-Frame Temporal Consensus:** Accumulate MRZ candidate strings across 3–5 consecutive sharp frames with character-level majority voting before final output.
 - [ ] **Strict Checksum Gating & Continuous Standby Loop:** Never terminate stream on partial/invalid OCR; keep loop alive in idle state until 100% ICAO 9303 check digits pass.
 - [ ] **Audio & Visual Feedback:** System beep and green overlay indicator on successful checksum resolution; yellow warning on unstable focus.

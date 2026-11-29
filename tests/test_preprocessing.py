@@ -8,9 +8,11 @@ import pytest
 from src.adapters.image_filters import (
     binarize_adaptive,
     binarize_otsu,
+    binarize_sauvola,
     build_multipass_variants,
     enhance_contrast,
     enhance_sharpness,
+    suppress_glare_and_shadows,
 )
 from src.adapters.image_geometry import (
     DEFAULT_MRZ_BOTTOM_FRACTION,
@@ -133,6 +135,48 @@ def test_enhance_sharpness_and_binarization_variants() -> None:
     assert np.any(adaptive[:, 220:] == 0)
 
     variants = build_multipass_variants(uneven)
-    assert set(variants.keys()) == {"sharpened", "otsu", "adaptive"}
+    assert set(variants.keys()) == {
+        "sharpened",
+        "otsu",
+        "adaptive",
+        "glare_suppressed",
+        "sauvola",
+    }
     for variant in variants.values():
         assert variant.shape == uneven.shape
+
+
+def test_suppress_glare_and_shadows_and_sauvola() -> None:
+    # Build synthetic MRZ-like image with uneven ambient shadow AND bright lamination glare spot
+    h, w = 180, 480
+    yy, xx = np.mgrid[0:h, 0:w]
+    ambient = np.tile(np.linspace(235, 65, w, dtype=np.uint8), (h, 1))
+    canvas = np.stack([ambient, ambient, ambient], axis=-1)
+
+    cv2.putText(canvas, "P<RUSIVAN", (20, 80), cv2.FONT_HERSHEY_SIMPLEX, 1.3, (15, 15, 15), 3)
+    cv2.putText(canvas, "751234567", (20, 145), cv2.FONT_HERSHEY_SIMPLEX, 1.3, (15, 15, 15), 3)
+
+    # Overlay shiny glare highlight across the center-left characters
+    glare_blob = np.exp(-(((xx - 160.0) / 90.0) ** 2 + ((yy - 95.0) / 45.0) ** 2))
+    glare_canvas = canvas.astype(np.float32) * (1.0 - 0.80 * glare_blob[:, :, None]) + 250.0 * (
+        0.80 * glare_blob[:, :, None]
+    )
+    degraded = np.clip(glare_canvas, 0, 255).astype(np.uint8)
+
+    glare_suppressed = suppress_glare_and_shadows(degraded)
+    assert glare_suppressed.shape == degraded.shape
+    assert glare_suppressed.dtype == np.uint8
+
+    sauvola = binarize_sauvola(glare_suppressed, window_size=30, k=0.04)
+    assert sauvola.shape == degraded.shape
+    assert set(np.unique(sauvola)).issubset({0, 255})
+    # Both glare-affected left zone and shadowed right zone retain dark foreground strokes
+    assert np.any(sauvola[:, :220] == 0)
+    assert np.any(sauvola[:, 220:] == 0)
+
+    # Edge cases: empty input and invalid r
+    empty = np.empty((0, 0, 3), dtype=np.uint8)
+    assert suppress_glare_and_shadows(empty).size == 0
+    assert binarize_sauvola(empty).size == 0
+    with pytest.raises(ValueError, match="r must be positive"):
+        binarize_sauvola(degraded, r=0.0)

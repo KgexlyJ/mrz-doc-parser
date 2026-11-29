@@ -46,7 +46,7 @@ flowchart LR
     PRE --> S1["Stage 1: MRZ-First RapidOCR on bottom 40% crop"]
     S1 -->|Valid ICAO checksums| VAL["Deterministic / Local Ollama Validation"]
     S1 -->|Invalid| S2A["Stage 2a: FastMRZ fallback"]
-    S2A -->|Invalid| S2B["Stage 2b: MRZ crop sharpen + Otsu / Adaptive"]
+    S2A -->|Invalid| S2B["Stage 2b: MRZ crop sharpen + Otsu / Adaptive / Glare Suppression / Sauvola"]
     S2B -->|Invalid| S2C["Stage 2c: Full-page OCR + multipass fallback"]
     S2A -->|Valid| VAL
     S2B -->|Valid| VAL
