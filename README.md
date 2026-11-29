@@ -58,4 +58,13 @@ python main.py data/samples/ --no-llm -o outputs/result.json
 
 # Save OpenCV intermediate debug images
 python main.py data/samples/passport.jpg --save-debug debug_output/
+
+# List available USB / UVC cameras
+python main.py --list-cameras
+
+# Capture from USB camera 0 with live preview (SPACE to capture, ESC to cancel)
+python main.py --camera 0 --no-llm
+
+# Headless capture from USB camera 0 (no preview window) and export CSV
+python main.py --camera 0 --no-preview --no-llm --csv outputs/results.csv
 ```

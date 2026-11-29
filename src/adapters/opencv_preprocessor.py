@@ -16,14 +16,17 @@ from src.adapters.image_geometry import (
 from src.adapters.image_io import load_image, save_image
 
 
-def preprocess_pipeline(
-    image_path: str | Path,
+def preprocess_frame_pipeline(
+    image: np.ndarray,
     save_debug_dir: Optional[str | Path] = None,
+    debug_stem: str = "frame",
     max_dim: int = DEFAULT_MAX_IMAGE_DIM,
 ) -> dict[str, np.ndarray]:
-    """Run full CV preprocessing and return image variants for OCR & MRZ extraction."""
-    original = load_image(image_path)
-    oriented = resize_for_ocr(original, max_dim=max_dim)
+    """Run full CV preprocessing on an in-memory BGR frame and return image variants."""
+    if image is None or image.size == 0:
+        raise ValueError("Input image frame is empty")
+
+    oriented = resize_for_ocr(image, max_dim=max_dim)
     cropped, was_cropped = detect_and_crop_document(oriented)
     deskewed = deskew_image(cropped)
     enhanced = enhance_contrast(deskewed)
@@ -40,11 +43,25 @@ def preprocess_pipeline(
 
     if save_debug_dir is not None:
         debug_path = Path(save_debug_dir)
-        stem = Path(image_path).stem
         for name, img in variants.items():
-            save_image(img, debug_path / f"{stem}_{name}.png")
+            save_image(img, debug_path / f"{debug_stem}_{name}.png")
 
     return variants
+
+
+def preprocess_pipeline(
+    image_path: str | Path,
+    save_debug_dir: Optional[str | Path] = None,
+    max_dim: int = DEFAULT_MAX_IMAGE_DIM,
+) -> dict[str, np.ndarray]:
+    """Run full CV preprocessing and return image variants for OCR & MRZ extraction."""
+    original = load_image(image_path)
+    return preprocess_frame_pipeline(
+        image=original,
+        save_debug_dir=save_debug_dir,
+        debug_stem=Path(image_path).stem,
+        max_dim=max_dim,
+    )
 
 
 class OpenCVPreprocessor:
@@ -57,6 +74,20 @@ class OpenCVPreprocessor:
         max_dim: int = DEFAULT_MAX_IMAGE_DIM,
     ) -> dict[str, np.ndarray]:
         return preprocess_pipeline(image_path, save_debug_dir=save_debug_dir, max_dim=max_dim)
+
+    def preprocess_frame(
+        self,
+        image: np.ndarray,
+        save_debug_dir: Optional[str | Path] = None,
+        debug_stem: str = "frame",
+        max_dim: int = DEFAULT_MAX_IMAGE_DIM,
+    ) -> dict[str, np.ndarray]:
+        return preprocess_frame_pipeline(
+            image=image,
+            save_debug_dir=save_debug_dir,
+            debug_stem=debug_stem,
+            max_dim=max_dim,
+        )
 
     def crop_mrz(self, image: np.ndarray) -> np.ndarray:
         return crop_mrz_zone(image)

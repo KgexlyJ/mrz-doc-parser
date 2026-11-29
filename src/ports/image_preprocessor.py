@@ -16,6 +16,16 @@ class ImagePreprocessorPort(Protocol):
         """Run preprocessing pipeline and return named image variants."""
         ...
 
+    def preprocess_frame(
+        self,
+        image: Any,
+        save_debug_dir: Optional[str | Path] = None,
+        debug_stem: str = "frame",
+        max_dim: int = 1600,
+    ) -> dict[str, Any]:
+        """Run preprocessing pipeline on an in-memory image array."""
+        ...
+
     def crop_mrz(self, image: Any) -> Any:
         """Crop the bottom MRZ zone from an image."""
         ...

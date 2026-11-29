@@ -8,6 +8,14 @@ from pathlib import Path
 from src.adapters.csv_exporter import CSVResultExporter
 from src.adapters.fastmrz_adapter import FastMRZAdapter
 from src.adapters.ollama_llm_adapter import DEFAULT_OLLAMA_URL, OllamaLLMAdapter, list_local_ollama_models
+from src.adapters.opencv_camera_adapter import (
+    DEFAULT_CAMERA_HEIGHT,
+    DEFAULT_CAMERA_WIDTH,
+    OpenCVCameraAdapter,
+    capture_frame_from_camera,
+    list_available_cameras,
+    parse_camera_device_id,
+)
 from src.adapters.opencv_preprocessor import OpenCVPreprocessor
 from src.adapters.rapidocr_adapter import RapidOCRAdapter
 from src.application.parsing_pipeline import PassportParsingPipeline
@@ -96,7 +104,63 @@ def build_arg_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Check local Ollama availability and list installed models.",
     )
+    parser.add_argument(
+        "--camera",
+        type=str,
+        default=None,
+        help="Capture from a USB/UVC camera index (e.g., 0) or device path (e.g., /dev/video0).",
+    )
+    parser.add_argument(
+        "--camera-width",
+        type=int,
+        default=DEFAULT_CAMERA_WIDTH,
+        help=f"Requested USB camera frame width (default: {DEFAULT_CAMERA_WIDTH}).",
+    )
+    parser.add_argument(
+        "--camera-height",
+        type=int,
+        default=DEFAULT_CAMERA_HEIGHT,
+        help=f"Requested USB camera frame height (default: {DEFAULT_CAMERA_HEIGHT}).",
+    )
+    parser.add_argument(
+        "--camera-fps",
+        type=int,
+        default=None,
+        help="Optional USB camera frame rate (FPS).",
+    )
+    parser.add_argument(
+        "--no-preview",
+        action="store_true",
+        help="Capture a camera frame directly without opening an OpenCV preview window.",
+    )
+    parser.add_argument(
+        "--list-cameras",
+        action="store_true",
+        help="Probe and list available USB/UVC camera devices.",
+    )
     return parser
+
+
+def _write_outputs(
+    parsed_results: list[PassportParseResult],
+    single_item: bool,
+    output_path: str | None,
+    csv_path_arg: str | None,
+) -> None:
+    json_items = [r.model_dump(mode="json") for r in parsed_results]
+    payload = json_items[0] if len(json_items) == 1 and single_item else json_items
+    formatted_json = json.dumps(payload, indent=2, ensure_ascii=False)
+    print(formatted_json)
+
+    if output_path:
+        out_path = Path(output_path)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(formatted_json, encoding="utf-8")
+
+    if csv_path_arg:
+        exporter: ResultExporterPort = CSVResultExporter()
+        csv_path = exporter.export_csv(parsed_results, csv_path_arg)
+        print(f"CSV exported ({len(parsed_results)} rows): {csv_path}", file=sys.stderr)
 
 
 def main() -> int:
@@ -110,6 +174,57 @@ def main() -> int:
     if args.check_ollama:
         models = list_local_ollama_models(args.ollama_url)
         print(json.dumps({"ollama_url": args.ollama_url, "models": models}, indent=2, ensure_ascii=False))
+        return 0
+
+    if args.list_cameras:
+        cameras = list_available_cameras()
+        print(json.dumps({"cameras": cameras}, indent=2, ensure_ascii=False))
+        return 0
+
+    if args.camera is not None:
+        if args.input_path:
+            print("Cannot specify both input_path and --camera.", file=sys.stderr)
+            return 1
+
+        device_id = parse_camera_device_id(args.camera)
+        camera = OpenCVCameraAdapter()
+        try:
+            frame = capture_frame_from_camera(
+                camera=camera,
+                device_id=device_id,
+                width=args.camera_width,
+                height=args.camera_height,
+                fps=args.camera_fps,
+                preview=not args.no_preview,
+            )
+        except RuntimeError as exc:
+            print(f"Camera error: {exc}", file=sys.stderr)
+            return 1
+
+        if frame is None:
+            print("Camera capture cancelled.", file=sys.stderr)
+            return 0
+
+        pipeline = build_default_pipeline()
+        source_label = f"camera:{device_id}"
+        try:
+            result = pipeline.parse_frame(
+                image=frame,
+                source_label=source_label,
+                use_llm=not args.no_llm,
+                llm_model=args.model,
+                ollama_url=args.ollama_url,
+                save_debug_dir=args.save_debug,
+            )
+        except Exception as exc:
+            result = PassportParseResult(
+                source_file=source_label,
+                validation=ValidationReport(
+                    is_valid=False,
+                    warnings=[f"Failed to process camera frame: {exc}"],
+                ),
+            )
+        _write_outputs([result], single_item=True, output_path=args.output, csv_path_arg=args.csv)
         return 0
 
     if not args.input_path:
@@ -147,21 +262,12 @@ def main() -> int:
             )
         parsed_results.append(result)
 
-    json_items = [r.model_dump(mode="json") for r in parsed_results]
-    payload = json_items[0] if len(json_items) == 1 and input_path.is_file() else json_items
-    formatted_json = json.dumps(payload, indent=2, ensure_ascii=False)
-    print(formatted_json)
-
-    if args.output:
-        out_path = Path(args.output)
-        out_path.parent.mkdir(parents=True, exist_ok=True)
-        out_path.write_text(formatted_json, encoding="utf-8")
-
-    if args.csv:
-        exporter: ResultExporterPort = CSVResultExporter()
-        csv_path = exporter.export_csv(parsed_results, args.csv)
-        print(f"CSV exported ({len(parsed_results)} rows): {csv_path}", file=sys.stderr)
-
+    _write_outputs(
+        parsed_results,
+        single_item=input_path.is_file(),
+        output_path=args.output,
+        csv_path_arg=args.csv,
+    )
     return 0
 
 
