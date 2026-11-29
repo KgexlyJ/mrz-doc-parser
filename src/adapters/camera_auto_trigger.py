@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import math
 import time
+from collections import deque
 from dataclasses import dataclass
 from typing import Callable, Optional
 
@@ -24,7 +25,17 @@ DEFAULT_MOTION_THRESHOLD = 8.0
 DEFAULT_FOCUS_THRESHOLD = 50.0
 DEFAULT_STABILITY_WINDOW_MS = 400
 DEFAULT_AUTO_TRIGGER_STARTUP_MS = 800
+DEFAULT_CONSENSUS_FRAMES = 4
 _METRIC_MAX_WIDTH = 640
+
+
+@dataclass(frozen=True)
+class BufferedSharpFrame:
+    """Sharp, motion-stable frame captured during the auto-trigger stability window."""
+
+    frame: np.ndarray
+    focus_score: float
+    frame_index: int
 
 
 @dataclass(frozen=True)
@@ -45,6 +56,7 @@ class AutoTriggerStatus:
     document_format_hint: Optional[str] = None
     document_rejection_reason: Optional[str] = None
     document_contour_points: Optional[tuple[tuple[int, int], ...]] = None
+    buffered_sharp_frames: int = 0
 
 
 def extract_guide_roi(frame: np.ndarray) -> np.ndarray:
@@ -110,6 +122,7 @@ class FrameStabilityDetector:
         max_document_area_ratio: float = DEFAULT_MAX_DOCUMENT_AREA_RATIO,
         min_document_aspect_ratio: float = DEFAULT_MIN_DOCUMENT_ASPECT_RATIO,
         max_document_aspect_ratio: float = DEFAULT_MAX_DOCUMENT_ASPECT_RATIO,
+        consensus_frames: int = DEFAULT_CONSENSUS_FRAMES,
     ) -> None:
         if motion_threshold < 0:
             raise ValueError("motion_threshold must be non-negative")
@@ -121,12 +134,15 @@ class FrameStabilityDetector:
             raise ValueError("warmup_frames must be non-negative")
         if startup_delay_ms < 0:
             raise ValueError("startup_delay_ms must be non-negative")
+        if consensus_frames < 1:
+            raise ValueError("consensus_frames must be >= 1")
 
         self.motion_threshold = float(motion_threshold)
         self.focus_threshold = float(focus_threshold)
         self.stability_window_ms = int(stability_window_ms)
         self.warmup_frames = int(warmup_frames)
         self.startup_delay_ms = int(startup_delay_ms)
+        self.consensus_frames = int(consensus_frames)
         self._clock: Callable[[], float] = clock or time.monotonic
         self.require_document_presence = bool(require_document_presence)
         self.min_document_area_ratio = float(min_document_area_ratio)
@@ -140,11 +156,17 @@ class FrameStabilityDetector:
         self._stable_since: Optional[float] = None
         self._best_frame: Optional[np.ndarray] = None
         self._best_focus: float = -1.0
+        self._sharp_buffer: deque[BufferedSharpFrame] = deque(maxlen=self.consensus_frames)
 
     @property
     def best_frame(self) -> Optional[np.ndarray]:
         """Return the sharpest frame observed within the current stability window."""
         return self._best_frame
+
+    @property
+    def sharp_frames(self) -> list[BufferedSharpFrame]:
+        """Return consecutive sharp frames accumulated within the current stability window."""
+        return list(self._sharp_buffer)
 
     def reset(self) -> None:
         """Reset all accumulated frame history and stability timers."""
@@ -154,11 +176,13 @@ class FrameStabilityDetector:
         self._stable_since = None
         self._best_frame = None
         self._best_focus = -1.0
+        self._sharp_buffer.clear()
 
     def _reset_stability_window(self) -> None:
         self._stable_since = None
         self._best_frame = None
         self._best_focus = -1.0
+        self._sharp_buffer.clear()
 
     def evaluate(self, frame: np.ndarray) -> AutoTriggerStatus:
         """Evaluate a raw BGR frame and return updated stability and trigger status."""
@@ -231,6 +255,13 @@ class FrameStabilityDetector:
                 self._best_frame = frame
                 self._best_focus = focus_score
 
+            self._sharp_buffer.append(
+                BufferedSharpFrame(
+                    frame=frame,
+                    focus_score=focus_score,
+                    frame_index=self._frames_seen,
+                )
+            )
             stable_elapsed_ms = max(0, int(round((now - self._stable_since) * 1000.0)))
             triggered = stable_elapsed_ms >= self.stability_window_ms
         else:
@@ -253,4 +284,5 @@ class FrameStabilityDetector:
             document_format_hint=doc_presence.document_format_hint,
             document_rejection_reason=doc_presence.rejection_reason,
             document_contour_points=doc_presence.contour_points,
+            buffered_sharp_frames=len(self._sharp_buffer),
         )

@@ -62,12 +62,12 @@ python main.py data/samples/passport.jpg --save-debug debug_output/
 # List available USB / UVC cameras
 python main.py --list-cameras
 
-# Capture from USB camera 0 with zero-click auto-trigger (or SPACE for manual capture)
-python main.py --camera 0 --no-llm
+# Capture from USB camera 0 with zero-click auto-trigger and 4-frame temporal consensus (or SPACE for manual capture)
+python main.py --camera 0 --no-llm --consensus-frames 4
 
 # Capture from USB camera 0 with custom auto-trigger thresholds or manual-only mode
 python main.py --camera 0 --no-llm --motion-threshold 4.0 --focus-threshold 70.0 --stability-ms 400
-python main.py --camera 0 --no-llm --no-auto-trigger
+python main.py --camera 0 --no-llm --no-auto-trigger --consensus-frames 1
 
 # Headless capture from USB camera 0 (no preview window) and export CSV
 python main.py --camera 0 --no-preview --no-llm --csv outputs/results.csv

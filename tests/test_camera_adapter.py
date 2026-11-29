@@ -10,8 +10,10 @@ import numpy as np
 import pytest
 from main import build_default_pipeline, main
 from src.adapters.opencv_camera_adapter import (
+    BufferedSharpFrame,
     OpenCVCameraAdapter,
     capture_frame_from_camera,
+    capture_frames_from_camera,
     list_available_cameras,
     parse_camera_device_id,
 )
@@ -192,8 +194,14 @@ def test_cli_camera_and_list_cameras(tmp_path: Path, capsys: pytest.CaptureFixtu
     assert frame is not None
     csv_out = tmp_path / "camera_out.csv"
 
+    captured_batch = [
+        BufferedSharpFrame(frame=frame, focus_score=100.0, frame_index=0),
+        BufferedSharpFrame(frame=frame, focus_score=110.0, frame_index=1),
+        BufferedSharpFrame(frame=frame, focus_score=105.0, frame_index=2),
+    ]
+
     with (
-        patch("main.capture_frame_from_camera", return_value=frame),
+        patch("main.capture_frames_from_camera", return_value=captured_batch),
         patch.object(
             sys,
             "argv",
@@ -208,11 +216,50 @@ def test_cli_camera_and_list_cameras(tmp_path: Path, capsys: pytest.CaptureFixtu
     assert parsed_json["validation"]["is_valid"] is True
     assert csv_out.exists()
 
+    with (
+        patch("main.capture_frame_from_camera", return_value=frame) as single_mock,
+        patch.object(
+            sys,
+            "argv",
+            ["main.py", "--camera", "0", "--no-preview", "--no-llm", "--consensus-frames", "1"],
+        ),
+    ):
+        assert main() == 0
+    single_mock.assert_called_once()
+    assert json.loads(capsys.readouterr().out)["validation"]["is_valid"] is True
+
     with patch.object(sys, "argv", ["main.py", "data/samples", "--camera", "0"]):
         assert main() == 1
 
+    with patch.object(sys, "argv", ["main.py", "--camera", "0", "--consensus-frames", "0"]):
+        assert main() == 1
+
     with (
-        patch("main.capture_frame_from_camera", side_effect=RuntimeError("No device")),
+        patch("main.capture_frames_from_camera", side_effect=RuntimeError("No device")),
         patch.object(sys, "argv", ["main.py", "--camera", "9", "--no-preview"]),
     ):
         assert main() == 1
+
+
+def test_capture_frames_headless_multi_frame() -> None:
+    frames = [
+        (True, np.full((480, 640, 3), 10, dtype=np.uint8)),
+        (True, np.full((480, 640, 3), 100, dtype=np.uint8)),
+        (True, np.full((480, 640, 3), 150, dtype=np.uint8)),
+        (True, np.full((480, 640, 3), 200, dtype=np.uint8)),
+    ]
+    fake_camera = MagicMock()
+    fake_camera.open.return_value = True
+    fake_camera.read_frame.side_effect = frames
+
+    captured = capture_frames_from_camera(
+        camera=fake_camera,
+        device_id=0,
+        preview=False,
+        warmup_frames=2,
+        consensus_frames=3,
+    )
+    assert captured is not None
+    assert len(captured) == 3
+    assert [int(item.frame[0, 0, 0]) for item in captured] == [100, 150, 200]
+    fake_camera.release.assert_called_once()

@@ -6,6 +6,7 @@ import sys
 from pathlib import Path
 
 from src.adapters.camera_auto_trigger import (
+    DEFAULT_CONSENSUS_FRAMES,
     DEFAULT_FOCUS_THRESHOLD,
     DEFAULT_MOTION_THRESHOLD,
     DEFAULT_STABILITY_WINDOW_MS,
@@ -18,6 +19,7 @@ from src.adapters.opencv_camera_adapter import (
     DEFAULT_CAMERA_WIDTH,
     OpenCVCameraAdapter,
     capture_frame_from_camera,
+    capture_frames_from_camera,
     list_available_cameras,
     parse_camera_device_id,
 )
@@ -167,6 +169,15 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Disable contour-based document presence gate for auto-trigger.",
     )
     parser.add_argument(
+        "--consensus-frames",
+        type=int,
+        default=DEFAULT_CONSENSUS_FRAMES,
+        help=(
+            "Number of consecutive sharp frames for multi-frame MRZ temporal consensus "
+            f"(default: {DEFAULT_CONSENSUS_FRAMES}; set 1 for single-frame capture)."
+        ),
+    )
+    parser.add_argument(
         "--list-cameras",
         action="store_true",
         help="Probe and list available USB/UVC camera devices.",
@@ -218,42 +229,78 @@ def main() -> int:
         if args.input_path:
             print("Cannot specify both input_path and --camera.", file=sys.stderr)
             return 1
+        if args.consensus_frames < 1:
+            print("--consensus-frames must be >= 1.", file=sys.stderr)
+            return 1
 
         device_id = parse_camera_device_id(args.camera)
         camera = OpenCVCameraAdapter()
+        pipeline = build_default_pipeline()
+        source_label = f"camera:{device_id}"
         try:
-            frame = capture_frame_from_camera(
-                camera=camera,
-                device_id=device_id,
-                width=args.camera_width,
-                height=args.camera_height,
-                fps=args.camera_fps,
-                preview=not args.no_preview,
-                auto_trigger=not args.no_auto_trigger,
-                motion_threshold=args.motion_threshold,
-                focus_threshold=args.focus_threshold,
-                stability_window_ms=args.stability_ms,
-                require_document_presence=not args.no_document_gate,
-            )
+            if args.consensus_frames == 1:
+                frame = capture_frame_from_camera(
+                    camera=camera,
+                    device_id=device_id,
+                    width=args.camera_width,
+                    height=args.camera_height,
+                    fps=args.camera_fps,
+                    preview=not args.no_preview,
+                    auto_trigger=not args.no_auto_trigger,
+                    motion_threshold=args.motion_threshold,
+                    focus_threshold=args.focus_threshold,
+                    stability_window_ms=args.stability_ms,
+                    require_document_presence=not args.no_document_gate,
+                )
+                if frame is None:
+                    print("Camera capture cancelled.", file=sys.stderr)
+                    return 0
+                frames_to_parse = [frame]
+                focus_scores = None
+            else:
+                captured_frames = capture_frames_from_camera(
+                    camera=camera,
+                    device_id=device_id,
+                    width=args.camera_width,
+                    height=args.camera_height,
+                    fps=args.camera_fps,
+                    preview=not args.no_preview,
+                    auto_trigger=not args.no_auto_trigger,
+                    motion_threshold=args.motion_threshold,
+                    focus_threshold=args.focus_threshold,
+                    stability_window_ms=args.stability_ms,
+                    require_document_presence=not args.no_document_gate,
+                    consensus_frames=args.consensus_frames,
+                )
+                if not captured_frames:
+                    print("Camera capture cancelled.", file=sys.stderr)
+                    return 0
+                frames_to_parse = [item.frame for item in captured_frames]
+                focus_scores = [item.focus_score for item in captured_frames]
         except RuntimeError as exc:
             print(f"Camera error: {exc}", file=sys.stderr)
             return 1
 
-        if frame is None:
-            print("Camera capture cancelled.", file=sys.stderr)
-            return 0
-
-        pipeline = build_default_pipeline()
-        source_label = f"camera:{device_id}"
         try:
-            result = pipeline.parse_frame(
-                image=frame,
-                source_label=source_label,
-                use_llm=not args.no_llm,
-                llm_model=args.model,
-                ollama_url=args.ollama_url,
-                save_debug_dir=args.save_debug,
-            )
+            if len(frames_to_parse) == 1:
+                result = pipeline.parse_frame(
+                    image=frames_to_parse[0],
+                    source_label=source_label,
+                    use_llm=not args.no_llm,
+                    llm_model=args.model,
+                    ollama_url=args.ollama_url,
+                    save_debug_dir=args.save_debug,
+                )
+            else:
+                result = pipeline.parse_frames(
+                    images=frames_to_parse,
+                    focus_scores=focus_scores,
+                    source_label=source_label,
+                    use_llm=not args.no_llm,
+                    llm_model=args.model,
+                    ollama_url=args.ollama_url,
+                    save_debug_dir=args.save_debug,
+                )
         except Exception as exc:
             result = PassportParseResult(
                 source_file=source_label,
