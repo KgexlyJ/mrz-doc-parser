@@ -32,16 +32,22 @@ class _FakeClock:
 
 
 def _make_sharp_frame(seed_offset: int = 0) -> np.ndarray:
-    """Create a 480x640 BGR frame with crisp high-contrast passport-like text lines."""
-    frame = np.full((480, 640, 3), 235, dtype=np.uint8)
-    for idx, y in enumerate(range(100, 380, 35)):
-        x = 90 + seed_offset
+    """Create a 480x640 BGR frame with a crisp TD3-proportioned document on a dark desk."""
+    frame = np.full((480, 640, 3), 45, dtype=np.uint8)
+    doc_x1 = 90 + seed_offset
+    doc_y1 = 90
+    doc_x2 = doc_x1 + 420
+    doc_y2 = doc_y1 + 300
+    cv2.rectangle(frame, (doc_x1, doc_y1), (doc_x2, doc_y2), (235, 235, 235), -1)
+    cv2.rectangle(frame, (doc_x1, doc_y1), (doc_x2, doc_y2), (180, 180, 180), 2)
+    for idx, y in enumerate(range(doc_y1 + 40, doc_y2 - 20, 35)):
+        x = doc_x1 + 20
         cv2.putText(
             frame,
             f"P<RUSIVANOV<<IVAN<{idx:04d}<<<<1234567890",
             (x, y),
             cv2.FONT_HERSHEY_SIMPLEX,
-            0.55,
+            0.50,
             (20, 20, 20),
             2,
             cv2.LINE_AA,

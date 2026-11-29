@@ -162,6 +162,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help=f"Required stable window in ms for auto-trigger (default: {DEFAULT_STABILITY_WINDOW_MS}).",
     )
     parser.add_argument(
+        "--no-document-gate",
+        action="store_true",
+        help="Disable contour-based document presence gate for auto-trigger.",
+    )
+    parser.add_argument(
         "--list-cameras",
         action="store_true",
         help="Probe and list available USB/UVC camera devices.",
@@ -228,6 +233,7 @@ def main() -> int:
                 motion_threshold=args.motion_threshold,
                 focus_threshold=args.focus_threshold,
                 stability_window_ms=args.stability_ms,
+                require_document_presence=not args.no_document_gate,
             )
         except RuntimeError as exc:
             print(f"Camera error: {exc}", file=sys.stderr)

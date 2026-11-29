@@ -138,6 +138,9 @@ def _draw_auto_trigger_hud(
     if status.is_warming_up:
         guide_color = (0, 215, 255)
         state_text = "Auto-Trigger: Position passport inside frame..."
+    elif not status.is_document_present:
+        guide_color = (0, 165, 255)
+        state_text = "Document Gate: Place ID/Passport in frame (>20%, AR ~1.4/1.58)"
     elif status.is_motion_stable and status.is_focused:
         guide_color = (0, 255, 0)
         state_text = f"Auto-Trigger: Hold steady ({status.stable_elapsed_ms}/{status.stability_window_ms} ms)"
@@ -150,6 +153,15 @@ def _draw_auto_trigger_hud(
     else:
         guide_color = (0, 140, 255)
         state_text = "Auto-Trigger: Motion detected (hold still)"
+
+    if status.is_document_present:
+        fmt = status.document_format_hint or "DOC"
+        ar_str = f"{status.document_aspect_ratio:.2f}" if status.document_aspect_ratio else "--"
+        doc_info = f"Doc: {fmt} ({status.document_area_ratio * 100:.0f}%, AR {ar_str})"
+    else:
+        reason = status.document_rejection_reason or "missing"
+        doc_info = f"Doc: None ({reason})"
+    metrics_text = f"{metrics_text} | {doc_info}"
 
     bar_x1, bar_x2 = 20, min(w - 20, 380)
     bar_y1, bar_y2 = max(10, h - 68), max(22, h - 56)
@@ -205,6 +217,10 @@ def _draw_preview_overlay(
     margin_y = int(h * ROI_MARGIN_Y_RATIO)
     cv2.rectangle(display, (margin_x, margin_y), (w - margin_x, h - margin_y), guide_color, 2)
 
+    if auto_trigger_status is not None and auto_trigger_status.document_contour_points:
+        contour_pts = np.array(auto_trigger_status.document_contour_points, dtype=np.int32).reshape(-1, 1, 2)
+        cv2.polylines(display, [contour_pts], isClosed=True, color=(0, 255, 0), thickness=2)
+
     mrz_y = int(h * 0.65)
     cv2.line(display, (margin_x, mrz_y), (w - margin_x, mrz_y), (0, 180, 255), 1)
     cv2.putText(
@@ -234,6 +250,7 @@ def capture_frame_from_camera(
     focus_threshold: float = DEFAULT_FOCUS_THRESHOLD,
     stability_window_ms: int = DEFAULT_STABILITY_WINDOW_MS,
     startup_delay_ms: int = DEFAULT_AUTO_TRIGGER_STARTUP_MS,
+    require_document_presence: bool = True,
     stability_detector: Optional[FrameStabilityDetector] = None,
 ) -> Optional[np.ndarray]:
     """Open a UVC camera, capture a document frame (auto-trigger, manual, or headless), and release."""
@@ -260,6 +277,7 @@ def capture_frame_from_camera(
                 stability_window_ms=stability_window_ms,
                 warmup_frames=warmup_frames,
                 startup_delay_ms=startup_delay_ms,
+                require_document_presence=require_document_presence,
             )
 
         while True:

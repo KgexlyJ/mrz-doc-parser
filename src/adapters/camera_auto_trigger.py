@@ -8,18 +8,28 @@ from typing import Callable, Optional
 import cv2
 import numpy as np
 
+from src.adapters.document_presence_gate import (
+    DEFAULT_MAX_DOCUMENT_AREA_RATIO,
+    DEFAULT_MAX_DOCUMENT_ASPECT_RATIO,
+    DEFAULT_MIN_DOCUMENT_AREA_RATIO,
+    DEFAULT_MIN_DOCUMENT_ASPECT_RATIO,
+    DocumentPresenceResult,
+    validate_document_presence,
+)
+
 ROI_MARGIN_X_RATIO = 0.08
 ROI_MARGIN_Y_RATIO = 0.10
 
-DEFAULT_MOTION_THRESHOLD = 5.0
-DEFAULT_FOCUS_THRESHOLD = 80.0
+DEFAULT_MOTION_THRESHOLD = 8.0
+DEFAULT_FOCUS_THRESHOLD = 50.0
 DEFAULT_STABILITY_WINDOW_MS = 400
 DEFAULT_AUTO_TRIGGER_STARTUP_MS = 800
+_METRIC_MAX_WIDTH = 640
 
 
 @dataclass(frozen=True)
 class AutoTriggerStatus:
-    """Snapshot of frame motion, focus quality, and stability progress."""
+    """Snapshot of frame motion, focus quality, document gate, and stability progress."""
 
     motion_score: float
     focus_score: float
@@ -29,6 +39,12 @@ class AutoTriggerStatus:
     stability_window_ms: int
     triggered: bool
     is_warming_up: bool
+    is_document_present: bool = True
+    document_area_ratio: float = 0.0
+    document_aspect_ratio: Optional[float] = None
+    document_format_hint: Optional[str] = None
+    document_rejection_reason: Optional[str] = None
+    document_contour_points: Optional[tuple[tuple[int, int], ...]] = None
 
 
 def extract_guide_roi(frame: np.ndarray) -> np.ndarray:
@@ -48,6 +64,15 @@ def _to_grayscale(image: np.ndarray) -> np.ndarray:
     if image.ndim == 2:
         return image
     return cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+
+
+def _downscale_for_metrics(gray: np.ndarray, max_width: int = _METRIC_MAX_WIDTH) -> np.ndarray:
+    """Normalize high-res frames to ~640px width so Laplacian focus and motion scale consistently."""
+    h, w = gray.shape[:2]
+    if w <= max_width or w == 0 or h == 0:
+        return gray
+    scale = max_width / float(w)
+    return cv2.resize(gray, (max_width, max(1, int(round(h * scale)))), interpolation=cv2.INTER_AREA)
 
 
 def compute_laplacian_focus(gray_roi: np.ndarray) -> float:
@@ -70,7 +95,7 @@ def compute_motion_score(
 
 
 class FrameStabilityDetector:
-    """Zero-click auto-trigger combining motion stability and Laplacian focus over a time window."""
+    """Zero-click auto-trigger combining motion, focus, and document presence over a time window."""
 
     def __init__(
         self,
@@ -80,6 +105,11 @@ class FrameStabilityDetector:
         warmup_frames: int = 5,
         startup_delay_ms: int = 0,
         clock: Optional[Callable[[], float]] = None,
+        require_document_presence: bool = True,
+        min_document_area_ratio: float = DEFAULT_MIN_DOCUMENT_AREA_RATIO,
+        max_document_area_ratio: float = DEFAULT_MAX_DOCUMENT_AREA_RATIO,
+        min_document_aspect_ratio: float = DEFAULT_MIN_DOCUMENT_ASPECT_RATIO,
+        max_document_aspect_ratio: float = DEFAULT_MAX_DOCUMENT_ASPECT_RATIO,
     ) -> None:
         if motion_threshold < 0:
             raise ValueError("motion_threshold must be non-negative")
@@ -98,6 +128,11 @@ class FrameStabilityDetector:
         self.warmup_frames = int(warmup_frames)
         self.startup_delay_ms = int(startup_delay_ms)
         self._clock: Callable[[], float] = clock or time.monotonic
+        self.require_document_presence = bool(require_document_presence)
+        self.min_document_area_ratio = float(min_document_area_ratio)
+        self.max_document_area_ratio = float(max_document_area_ratio)
+        self.min_document_aspect_ratio = float(min_document_aspect_ratio)
+        self.max_document_aspect_ratio = float(max_document_aspect_ratio)
 
         self._prev_gray_blurred: Optional[np.ndarray] = None
         self._frames_seen: int = 0
@@ -133,7 +168,7 @@ class FrameStabilityDetector:
         self._frames_seen += 1
 
         roi = extract_guide_roi(frame)
-        gray_roi = _to_grayscale(roi)
+        gray_roi = _downscale_for_metrics(_to_grayscale(roi))
         focus_score = compute_laplacian_focus(gray_roi)
 
         blurred_gray = cv2.GaussianBlur(gray_roi, (5, 5), 0)
@@ -145,6 +180,25 @@ class FrameStabilityDetector:
 
         is_motion_stable = math.isfinite(motion_score) and motion_score <= self.motion_threshold
         is_focused = focus_score >= self.focus_threshold
+
+        if self.require_document_presence:
+            doc_presence = validate_document_presence(
+                frame,
+                min_area_ratio=self.min_document_area_ratio,
+                max_area_ratio=self.max_document_area_ratio,
+                min_aspect_ratio=self.min_document_aspect_ratio,
+                max_aspect_ratio=self.max_document_aspect_ratio,
+            )
+        else:
+            doc_presence = DocumentPresenceResult(
+                is_present=True,
+                area_ratio=1.0,
+                aspect_ratio=None,
+                document_format_hint=None,
+                bounding_box=None,
+                contour_points=None,
+                rejection_reason=None,
+            )
 
         startup_elapsed_ms = (now - self._started_at) * 1000.0
         is_warming_up = self._frames_seen <= self.warmup_frames or startup_elapsed_ms < self.startup_delay_ms
@@ -160,9 +214,15 @@ class FrameStabilityDetector:
                 stability_window_ms=self.stability_window_ms,
                 triggered=False,
                 is_warming_up=True,
+                is_document_present=doc_presence.is_present,
+                document_area_ratio=doc_presence.area_ratio,
+                document_aspect_ratio=doc_presence.aspect_ratio,
+                document_format_hint=doc_presence.document_format_hint,
+                document_rejection_reason=doc_presence.rejection_reason,
+                document_contour_points=doc_presence.contour_points,
             )
 
-        if is_motion_stable and is_focused:
+        if is_motion_stable and is_focused and doc_presence.is_present:
             if self._stable_since is None:
                 self._stable_since = now
                 self._best_frame = frame
@@ -187,4 +247,10 @@ class FrameStabilityDetector:
             stability_window_ms=self.stability_window_ms,
             triggered=triggered,
             is_warming_up=False,
+            is_document_present=doc_presence.is_present,
+            document_area_ratio=doc_presence.area_ratio,
+            document_aspect_ratio=doc_presence.aspect_ratio,
+            document_format_hint=doc_presence.document_format_hint,
+            document_rejection_reason=doc_presence.rejection_reason,
+            document_contour_points=doc_presence.contour_points,
         )
