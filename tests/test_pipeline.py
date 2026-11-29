@@ -278,3 +278,31 @@ def test_mrz_first_falls_back_to_full_page_when_mrz_not_in_bottom_crop(tmp_path:
     # Stage 1 ran on cropped bottom strips, then Stage 2 ran on full image (height == 820)
     assert any(h >= 800 for h, _ in recorded_shapes)
 
+
+def test_pipeline_ocr_b_twin_correction_without_llm(tmp_path: Path) -> None:
+    from src.ocr import OCRBox
+
+    img_path = tmp_path / "twin_corrupted_passport.png"
+    l1, l2 = _render_synthetic_passport(img_path)
+
+    # Simulate RapidOCR misreading '751234567' as '7SI234567' and '900515' as '9OO515'
+    corrupted_l2 = "7SI234567" + l2[9:13] + "9OO515" + l2[19:]
+    fake_boxes = [
+        OCRBox(text=l1, confidence=0.99, bbox=[[10, 10], [500, 10], [500, 40], [10, 40]]),
+        OCRBox(text=corrupted_l2, confidence=0.98, bbox=[[10, 60], [500, 60], [500, 90], [10, 90]]),
+    ]
+
+    pipeline = PassportParsingPipeline()
+    with patch.object(pipeline._ocr_engine, "recognize", return_value=fake_boxes):
+        result = pipeline.parse_image(img_path, use_llm=False)
+
+    assert result.validation.used_llm is False
+    assert result.validation.is_valid is True
+    assert result.mrz is not None
+    assert result.mrz.checksums_valid is True
+    assert result.fields.full_document_number == "751234567"
+    assert result.fields.document_series == "75"
+    assert result.fields.document_number == "1234567"
+    assert result.fields.date_of_birth == "1990-05-15"
+    assert any("OCR-B twin correction" in c for c in result.validation.corrections)
+

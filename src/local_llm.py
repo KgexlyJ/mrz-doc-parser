@@ -83,6 +83,8 @@ def deterministic_validate(
             mrz.document_number, mrz.issuing_country, visual_hints
         )
         mrz_raw = "\n".join(mrz.raw_lines)
+        if mrz.corrections:
+            corrections.extend(mrz.corrections)
 
         if not mrz.checksums_valid:
             failed = [k for k, ok in mrz.checksum_details.items() if not ok]

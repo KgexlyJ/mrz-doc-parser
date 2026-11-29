@@ -28,6 +28,7 @@ class MRZData(BaseModel):
     optional_data: Optional[str] = None
     checksums_valid: bool = False
     checksum_details: dict[str, bool] = Field(default_factory=dict)
+    corrections: list[str] = Field(default_factory=list)
 
 
 class ExtractedFields(BaseModel):
