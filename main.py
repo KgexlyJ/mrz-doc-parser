@@ -5,6 +5,11 @@ import json
 import sys
 from pathlib import Path
 
+from src.adapters.camera_auto_trigger import (
+    DEFAULT_FOCUS_THRESHOLD,
+    DEFAULT_MOTION_THRESHOLD,
+    DEFAULT_STABILITY_WINDOW_MS,
+)
 from src.adapters.csv_exporter import CSVResultExporter
 from src.adapters.fastmrz_adapter import FastMRZAdapter
 from src.adapters.ollama_llm_adapter import DEFAULT_OLLAMA_URL, OllamaLLMAdapter, list_local_ollama_models
@@ -134,6 +139,29 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Capture a camera frame directly without opening an OpenCV preview window.",
     )
     parser.add_argument(
+        "--no-auto-trigger",
+        action="store_true",
+        help="Disable zero-click auto-trigger and use manual SPACE/ENTER capture only.",
+    )
+    parser.add_argument(
+        "--motion-threshold",
+        type=float,
+        default=DEFAULT_MOTION_THRESHOLD,
+        help=f"Max frame-to-frame motion score for auto-trigger (default: {DEFAULT_MOTION_THRESHOLD}).",
+    )
+    parser.add_argument(
+        "--focus-threshold",
+        type=float,
+        default=DEFAULT_FOCUS_THRESHOLD,
+        help=f"Min Laplacian focus variance for auto-trigger (default: {DEFAULT_FOCUS_THRESHOLD}).",
+    )
+    parser.add_argument(
+        "--stability-ms",
+        type=int,
+        default=DEFAULT_STABILITY_WINDOW_MS,
+        help=f"Required stable window in ms for auto-trigger (default: {DEFAULT_STABILITY_WINDOW_MS}).",
+    )
+    parser.add_argument(
         "--list-cameras",
         action="store_true",
         help="Probe and list available USB/UVC camera devices.",
@@ -196,6 +224,10 @@ def main() -> int:
                 height=args.camera_height,
                 fps=args.camera_fps,
                 preview=not args.no_preview,
+                auto_trigger=not args.no_auto_trigger,
+                motion_threshold=args.motion_threshold,
+                focus_threshold=args.focus_threshold,
+                stability_window_ms=args.stability_ms,
             )
         except RuntimeError as exc:
             print(f"Camera error: {exc}", file=sys.stderr)

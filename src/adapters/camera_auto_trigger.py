@@ -1,0 +1,190 @@
+from __future__ import annotations
+
+import math
+import time
+from dataclasses import dataclass
+from typing import Callable, Optional
+
+import cv2
+import numpy as np
+
+ROI_MARGIN_X_RATIO = 0.08
+ROI_MARGIN_Y_RATIO = 0.10
+
+DEFAULT_MOTION_THRESHOLD = 5.0
+DEFAULT_FOCUS_THRESHOLD = 80.0
+DEFAULT_STABILITY_WINDOW_MS = 400
+DEFAULT_AUTO_TRIGGER_STARTUP_MS = 800
+
+
+@dataclass(frozen=True)
+class AutoTriggerStatus:
+    """Snapshot of frame motion, focus quality, and stability progress."""
+
+    motion_score: float
+    focus_score: float
+    is_motion_stable: bool
+    is_focused: bool
+    stable_elapsed_ms: int
+    stability_window_ms: int
+    triggered: bool
+    is_warming_up: bool
+
+
+def extract_guide_roi(frame: np.ndarray) -> np.ndarray:
+    """Extract the central document framing region matching the preview overlay."""
+    if frame is None or frame.ndim < 2 or frame.size == 0:
+        raise ValueError("Input frame is empty")
+
+    h, w = frame.shape[:2]
+    margin_x = int(w * ROI_MARGIN_X_RATIO)
+    margin_y = int(h * ROI_MARGIN_Y_RATIO)
+    if (w - 2 * margin_x) < 8 or (h - 2 * margin_y) < 8:
+        return frame
+    return frame[margin_y : h - margin_y, margin_x : w - margin_x]
+
+
+def _to_grayscale(image: np.ndarray) -> np.ndarray:
+    if image.ndim == 2:
+        return image
+    return cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+
+
+def compute_laplacian_focus(gray_roi: np.ndarray) -> float:
+    """Compute Laplacian variance as a fast CPU-only focus sharpness metric."""
+    if gray_roi.size == 0:
+        return 0.0
+    laplacian = cv2.Laplacian(gray_roi, cv2.CV_64F)
+    return float(laplacian.var())
+
+
+def compute_motion_score(
+    prev_gray_blurred: np.ndarray,
+    curr_gray_blurred: np.ndarray,
+) -> float:
+    """Compute mean absolute frame-to-frame pixel difference inside the ROI."""
+    if prev_gray_blurred.shape != curr_gray_blurred.shape or curr_gray_blurred.size == 0:
+        return math.inf
+    diff = cv2.absdiff(prev_gray_blurred, curr_gray_blurred)
+    return float(np.mean(diff))
+
+
+class FrameStabilityDetector:
+    """Zero-click auto-trigger combining motion stability and Laplacian focus over a time window."""
+
+    def __init__(
+        self,
+        motion_threshold: float = DEFAULT_MOTION_THRESHOLD,
+        focus_threshold: float = DEFAULT_FOCUS_THRESHOLD,
+        stability_window_ms: int = DEFAULT_STABILITY_WINDOW_MS,
+        warmup_frames: int = 5,
+        startup_delay_ms: int = 0,
+        clock: Optional[Callable[[], float]] = None,
+    ) -> None:
+        if motion_threshold < 0:
+            raise ValueError("motion_threshold must be non-negative")
+        if focus_threshold < 0:
+            raise ValueError("focus_threshold must be non-negative")
+        if stability_window_ms < 0:
+            raise ValueError("stability_window_ms must be non-negative")
+        if warmup_frames < 0:
+            raise ValueError("warmup_frames must be non-negative")
+        if startup_delay_ms < 0:
+            raise ValueError("startup_delay_ms must be non-negative")
+
+        self.motion_threshold = float(motion_threshold)
+        self.focus_threshold = float(focus_threshold)
+        self.stability_window_ms = int(stability_window_ms)
+        self.warmup_frames = int(warmup_frames)
+        self.startup_delay_ms = int(startup_delay_ms)
+        self._clock: Callable[[], float] = clock or time.monotonic
+
+        self._prev_gray_blurred: Optional[np.ndarray] = None
+        self._frames_seen: int = 0
+        self._started_at: Optional[float] = None
+        self._stable_since: Optional[float] = None
+        self._best_frame: Optional[np.ndarray] = None
+        self._best_focus: float = -1.0
+
+    @property
+    def best_frame(self) -> Optional[np.ndarray]:
+        """Return the sharpest frame observed within the current stability window."""
+        return self._best_frame
+
+    def reset(self) -> None:
+        """Reset all accumulated frame history and stability timers."""
+        self._prev_gray_blurred = None
+        self._frames_seen = 0
+        self._started_at = None
+        self._stable_since = None
+        self._best_frame = None
+        self._best_focus = -1.0
+
+    def _reset_stability_window(self) -> None:
+        self._stable_since = None
+        self._best_frame = None
+        self._best_focus = -1.0
+
+    def evaluate(self, frame: np.ndarray) -> AutoTriggerStatus:
+        """Evaluate a raw BGR frame and return updated stability and trigger status."""
+        now = self._clock()
+        if self._started_at is None:
+            self._started_at = now
+        self._frames_seen += 1
+
+        roi = extract_guide_roi(frame)
+        gray_roi = _to_grayscale(roi)
+        focus_score = compute_laplacian_focus(gray_roi)
+
+        blurred_gray = cv2.GaussianBlur(gray_roi, (5, 5), 0)
+        if self._prev_gray_blurred is None:
+            motion_score = math.inf
+        else:
+            motion_score = compute_motion_score(self._prev_gray_blurred, blurred_gray)
+        self._prev_gray_blurred = blurred_gray
+
+        is_motion_stable = math.isfinite(motion_score) and motion_score <= self.motion_threshold
+        is_focused = focus_score >= self.focus_threshold
+
+        startup_elapsed_ms = (now - self._started_at) * 1000.0
+        is_warming_up = self._frames_seen <= self.warmup_frames or startup_elapsed_ms < self.startup_delay_ms
+
+        if is_warming_up:
+            self._reset_stability_window()
+            return AutoTriggerStatus(
+                motion_score=motion_score,
+                focus_score=focus_score,
+                is_motion_stable=is_motion_stable,
+                is_focused=is_focused,
+                stable_elapsed_ms=0,
+                stability_window_ms=self.stability_window_ms,
+                triggered=False,
+                is_warming_up=True,
+            )
+
+        if is_motion_stable and is_focused:
+            if self._stable_since is None:
+                self._stable_since = now
+                self._best_frame = frame
+                self._best_focus = focus_score
+            elif focus_score >= self._best_focus:
+                self._best_frame = frame
+                self._best_focus = focus_score
+
+            stable_elapsed_ms = max(0, int(round((now - self._stable_since) * 1000.0)))
+            triggered = stable_elapsed_ms >= self.stability_window_ms
+        else:
+            self._reset_stability_window()
+            stable_elapsed_ms = 0
+            triggered = False
+
+        return AutoTriggerStatus(
+            motion_score=motion_score,
+            focus_score=focus_score,
+            is_motion_stable=is_motion_stable,
+            is_focused=is_focused,
+            stable_elapsed_ms=stable_elapsed_ms,
+            stability_window_ms=self.stability_window_ms,
+            triggered=triggered,
+            is_warming_up=False,
+        )

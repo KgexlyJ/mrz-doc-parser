@@ -40,7 +40,7 @@ Development plan for evolving the CLI parser into an autonomous hotel check-in w
 ## Phase 3: Hands-Free Capture (USB / Document Camera)
 
 - [x] **Direct USB Camera Capture (`cv2.VideoCapture`):** Support standard UVC document and web cameras.
-- [ ] **Zero-Click Auto-Trigger:** Motion detection + Laplacian focus variance check over 400 ms stable window.
+- [x] **Zero-Click Auto-Trigger:** Motion detection + Laplacian focus variance check over 400 ms stable window.
 - [ ] **Audio & Visual Feedback:** System beep on valid checksums and status highlight.
 
 ---
