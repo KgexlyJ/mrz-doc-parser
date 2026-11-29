@@ -4,21 +4,22 @@ from pathlib import Path
 
 import cv2
 import numpy as np
-
-from src.preprocessing import (
-    DEFAULT_MRZ_BOTTOM_FRACTION,
+import pytest
+from src.adapters.image_filters import (
     binarize_adaptive,
     binarize_otsu,
     build_multipass_variants,
-    crop_mrz_zone,
-    detect_and_crop_document,
     enhance_contrast,
     enhance_sharpness,
-    load_image,
-    preprocess_pipeline,
-    resize_for_ocr,
-    save_image,
 )
+from src.adapters.image_geometry import (
+    DEFAULT_MRZ_BOTTOM_FRACTION,
+    crop_mrz_zone,
+    detect_and_crop_document,
+    resize_for_ocr,
+)
+from src.adapters.image_io import load_image, save_image
+from src.adapters.opencv_preprocessor import preprocess_pipeline
 
 
 def test_unicode_path_save_and_load(tmp_path: Path) -> None:
@@ -101,11 +102,8 @@ def test_crop_mrz_zone() -> None:
     assert third.shape[0] < 350
     assert third.shape[1] == 1400
 
-    try:
+    with pytest.raises(ValueError):
         crop_mrz_zone(img, bottom_fraction=0.0)
-        raise AssertionError("Expected ValueError for bottom_fraction=0.0")
-    except ValueError:
-        pass
 
 
 def test_enhance_sharpness_and_binarization_variants() -> None:

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import dataclass
 from enum import Enum
 from typing import Optional
 
@@ -11,6 +12,35 @@ class DocumentType(str, Enum):
     ID_CARD_TD1 = "id_card_td1"
     ID_CARD_TD2 = "id_card_td2"
     UNKNOWN = "unknown"
+
+
+@dataclass
+class OCRBox:
+    """Single OCR detection bounding box and recognized text."""
+
+    text: str
+    confidence: float
+    bbox: list[list[float]]
+
+    @property
+    def x_min(self) -> float:
+        return min(pt[0] for pt in self.bbox)
+
+    @property
+    def y_min(self) -> float:
+        return min(pt[1] for pt in self.bbox)
+
+    @property
+    def y_max(self) -> float:
+        return max(pt[1] for pt in self.bbox)
+
+    @property
+    def y_center(self) -> float:
+        return (self.y_min + self.y_max) / 2.0
+
+    @property
+    def height(self) -> float:
+        return max(1.0, self.y_max - self.y_min)
 
 
 class MRZData(BaseModel):
@@ -32,16 +62,16 @@ class MRZData(BaseModel):
 
 
 class ExtractedFields(BaseModel):
-    full_name: Optional[str] = Field(default=None, description="ФИО (Full name)")
-    surname: Optional[str] = Field(default=None, description="Фамилия")
-    given_names: Optional[str] = Field(default=None, description="Имя / Имена")
-    patronymic: Optional[str] = Field(default=None, description="Отчество (при наличии)")
-    nationality: Optional[str] = Field(default=None, description="Гражданство (3-буквенный код ICAO)")
-    date_of_birth: Optional[str] = Field(default=None, description="Дата рождения (YYYY-MM-DD)")
-    document_series: Optional[str] = Field(default=None, description="Серия паспорта (если выделяется)")
-    document_number: Optional[str] = Field(default=None, description="Номер паспорта / удостоверения")
-    full_document_number: Optional[str] = Field(default=None, description="Полный номер документа")
-    mrz_raw: Optional[str] = Field(default=None, description="Сырая машиночитаемая зона (строки через \\n)")
+    full_name: Optional[str] = Field(default=None, description="Full name (surname, given names, patronymic)")
+    surname: Optional[str] = Field(default=None, description="Family name / surname")
+    given_names: Optional[str] = Field(default=None, description="Given name(s)")
+    patronymic: Optional[str] = Field(default=None, description="Patronymic (if present)")
+    nationality: Optional[str] = Field(default=None, description="Nationality (3-letter ICAO code)")
+    date_of_birth: Optional[str] = Field(default=None, description="Date of birth (YYYY-MM-DD)")
+    document_series: Optional[str] = Field(default=None, description="Document series (when separable)")
+    document_number: Optional[str] = Field(default=None, description="Document number")
+    full_document_number: Optional[str] = Field(default=None, description="Combined full document number")
+    mrz_raw: Optional[str] = Field(default=None, description="Raw MRZ lines joined with newline")
 
 
 class ValidationReport(BaseModel):

@@ -5,10 +5,25 @@ import json
 import sys
 from pathlib import Path
 
-from src.exporter import export_results_to_csv
-from src.local_llm import DEFAULT_OLLAMA_URL, list_local_ollama_models
-from src.pipeline import PassportParsingPipeline
-from src.schemas import PassportParseResult, ValidationReport
+from src.adapters.csv_exporter import CSVResultExporter
+from src.adapters.fastmrz_adapter import FastMRZAdapter
+from src.adapters.ollama_llm_adapter import DEFAULT_OLLAMA_URL, OllamaLLMAdapter, list_local_ollama_models
+from src.adapters.opencv_preprocessor import OpenCVPreprocessor
+from src.adapters.rapidocr_adapter import RapidOCRAdapter
+from src.application.parsing_pipeline import PassportParsingPipeline
+from src.domain.schemas import PassportParseResult, ValidationReport
+from src.ports.result_exporter import ResultExporterPort
+
+
+def build_default_pipeline() -> PassportParsingPipeline:
+    """Wire concrete local adapters into the application parsing pipeline."""
+    return PassportParsingPipeline(
+        preprocessor=OpenCVPreprocessor(),
+        ocr_engine=RapidOCRAdapter(),
+        mrz_detector=FastMRZAdapter(),
+        llm_validator=OllamaLLMAdapter(),
+    )
+
 
 SUPPORTED_EXTENSIONS = {".jpg", ".jpeg", ".png", ".bmp", ".tif", ".tiff", ".webp"}
 DEFAULT_SAMPLES_DIR = Path("data/samples")
@@ -48,7 +63,10 @@ def build_arg_parser() -> argparse.ArgumentParser:
         "--csv",
         type=str,
         default=None,
-        help="Optional path to save results in CSV format (Surname, Given Names, Nationality, Document Number).",
+        help=(
+            "Optional path to save results in CSV format "
+            "(Surname, Given Names, Nationality, Document Number)."
+        ),
     )
     parser.add_argument(
         "--model",
@@ -108,7 +126,7 @@ def main() -> int:
         print(f"No supported image files found in: {input_path}", file=sys.stderr)
         return 1
 
-    pipeline = PassportParsingPipeline()
+    pipeline = build_default_pipeline()
     parsed_results: list[PassportParseResult] = []
     for img_path in image_files:
         try:
@@ -140,7 +158,8 @@ def main() -> int:
         out_path.write_text(formatted_json, encoding="utf-8")
 
     if args.csv:
-        csv_path = export_results_to_csv(parsed_results, args.csv)
+        exporter: ResultExporterPort = CSVResultExporter()
+        csv_path = exporter.export_csv(parsed_results, args.csv)
         print(f"CSV exported ({len(parsed_results)} rows): {csv_path}", file=sys.stderr)
 
     return 0

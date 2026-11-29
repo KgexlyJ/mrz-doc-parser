@@ -1,13 +1,8 @@
 from __future__ import annotations
 
-from src.mrz_parser import (
-    compute_check_digit,
-    correct_field_with_checksum,
-    extract_mrz_from_ocr_lines,
-    generate_twin_variants,
-    parse_mrz_lines,
-    verify_check_digit,
-)
+from src.domain.mrz_checksums import compute_check_digit, verify_check_digit
+from src.domain.mrz_extractor import extract_mrz_from_ocr_lines, parse_mrz_lines
+from src.domain.mrz_twin_corrector import correct_field_with_checksum, generate_twin_variants
 
 
 def _build_td3_mrz(
@@ -32,7 +27,10 @@ def _build_td3_mrz(
     opt_chk = compute_check_digit(opt_field) if optional else "<"
     comp_in = doc_field + doc_chk + dob_yymmdd + dob_chk + exp_yymmdd + exp_chk + opt_field + opt_chk
     comp_chk = compute_check_digit(comp_in)
-    l2 = f"{doc_field}{doc_chk}{nationality}{dob_yymmdd}{dob_chk}{sex}{exp_yymmdd}{exp_chk}{opt_field}{opt_chk}{comp_chk}"
+    l2 = (
+        f"{doc_field}{doc_chk}{nationality}{dob_yymmdd}{dob_chk}"
+        f"{sex}{exp_yymmdd}{exp_chk}{opt_field}{opt_chk}{comp_chk}"
+    )
     return [l1, l2]
 
 
@@ -196,16 +194,10 @@ def test_td3_ocr_b_twin_correction_doc_number_and_dates() -> None:
         sex="M",
         exp_yymmdd="300815",
     )
-    # Corrupt doc_num ('5'->'S', '1'->'I'), dob ('0'->'O', '1'->'I', '5'->'S'), exp ('0'->'O', '8'->'B', '1'->'I', '5'->'S')
+    # Corrupt doc_num ('5'->'S', '1'->'I'), dob ('0'->'O', '1'->'I', '5'->'S'),
+    # and exp ('0'->'O', '8'->'B', '1'->'I', '5'->'S')
     corrupted_l2 = (
-        "7SI234567"
-        + lines[1][9]
-        + "RUS"
-        + "9OO5IS"
-        + lines[1][19]
-        + "M"
-        + "3OOBIS"
-        + lines[1][27:]
+        "7SI234567" + lines[1][9] + "RUS" + "9OO5IS" + lines[1][19] + "M" + "3OOBIS" + lines[1][27:]
     )
     mrz = parse_mrz_lines([lines[0], corrupted_l2])
     assert mrz is not None

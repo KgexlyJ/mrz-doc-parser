@@ -1,66 +1,61 @@
 # ID Parsing Tool (100% Local & Privacy-First)
 
-Набор инструментов на Python для локального распознавания и структурированного извлечения данных с фотографий первых страниц **загранпаспортов** (ICAO 9303 TD3) и **удостоверений личности ЕС** (ICAO 9303 TD1 / TD2).
+Offline Python CLI tool for local recognition and structured data extraction from **passports** (ICAO 9303 TD3) and **EU identity cards** (ICAO 9303 TD1 / TD2).
 
-## Ключевые особенности
-- **Максимальная конфиденциальность:** 100% локальная обработка, без отправки изображений и персональных данных во внешние облачные API (разрешены только `localhost` / `127.0.0.1`).
-- **Извлекаемые поля:**
-  - ФИО (`full_name`, `surname`, `given_names`, `patronymic`)
-  - Дата рождения (`date_of_birth` в формате `YYYY-MM-DD`)
-  - Серия и номер паспорта (`document_series`, `document_number`, `full_document_number`)
-  - Машиночитаемая зона (`mrz_raw` + разобранная структура ICAO 9303 с проверкой контрольных сумм)
-- **Стек (Подход B):**
-  - Компьютерное зрение: `OpenCV` + `Pillow` (EXIF-ориентация, поиск границ документа, выравнивание наклона, CLAHE-улучшение контраста)
-  - Локальный OCR и MRZ: `FastMRZ` + `RapidOCR` (ONNX Runtime) + строгий парсер/валидатор контрольных сумм ICAO Doc 9303 (`TD1`, `TD2`, `TD3`)
-  - Семантическая валидация: локальная модель через `Ollama` (с автоматическим детерминированным fallback, если модель не запущена)
+## Prerequisites
 
-## Установка
+- Python 3.12+
+- Optional: local [Ollama](https://ollama.com/) instance running on `127.0.0.1` / `localhost` (e.g. `qwen2.5:3b`)
 
-Рекомендуется Python 3.12:
+## Quickstart & Setup
+
+### Windows (PowerShell)
 
 ```powershell
 py -3.12 -m venv .venv
-.\.venv\Scripts\activate
-pip install -r requirements.txt
+.\.venv\Scripts\Activate.ps1
+pip install -r requirements-dev.txt
+pre-commit install
 ```
 
-### Опционально: локальная модель через Ollama
-Для дополнительной валидации и исправления опечаток OCR можно использовать локальную модель (например, `qwen2.5:3b`):
+### Linux / macOS / Termux (Bash)
 
-```powershell
-ollama pull qwen2.5:3b
+```bash
+python3.12 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements-dev.txt
+pre-commit install
 ```
 
-## Использование
+## Execution Commands Contract
 
-Проверить доступность локального Ollama:
-```powershell
-.\.venv\Scripts\python.exe main.py --check-ollama
-```
+### Windows (PowerShell)
 
-Распознать одно изображение (с локальной LLM-валидацией или автоматическим fallback):
-```powershell
-.\.venv\Scripts\python.exe main.py data/samples/passport.jpg
-```
+- **RUN_COMMAND:** `.\.venv\Scripts\python.exe main.py data/samples/ --no-llm --csv outputs/results.csv`
+- **TEST_COMMAND:** `.\.venv\Scripts\python.exe -m pytest -v`
+- **LINT_COMMAND:** `.\.venv\Scripts\python.exe -m ruff check . ; .\.venv\Scripts\python.exe -m ruff format --check . ; .\.venv\Scripts\lint-imports.exe`
 
-Распознать папку `data/samples/` без LLM и выгрузить таблицу в CSV (фамилия, имя, гражданство, номер паспорта/ID):
-```powershell
-.\.venv\Scripts\python.exe main.py data/samples/ --no-llm --csv outputs/results.csv
-```
-*(Можно также указать только `--csv`, тогда по умолчанию будет обработана папка `data/samples`.)*
+### Linux / macOS / Termux (Bash)
 
-Распознать папку изображений с сохранением в JSON:
-```powershell
-.\.venv\Scripts\python.exe main.py data/samples/ --no-llm -o outputs/result.json
-```
+- **RUN_COMMAND:** `.venv/bin/python main.py data/samples/ --no-llm --csv outputs/results.csv`
+- **TEST_COMMAND:** `.venv/bin/python -m pytest -v`
+- **LINT_COMMAND:** `.venv/bin/python -m ruff check . && .venv/bin/python -m ruff format --check . && .venv/bin/lint-imports`
 
-Сохранить промежуточные этапы предобработки OpenCV:
-```powershell
-.\.venv\Scripts\python.exe main.py data/samples/passport.jpg --save-debug debug_output/
-```
+## CLI Usage Examples
 
-## Тестирование
+```bash
+# Check local Ollama availability
+python main.py --check-ollama
 
-```powershell
-.\.venv\Scripts\pytest.exe -v
+# Parse a single image (local Ollama validation with deterministic fallback)
+python main.py data/samples/passport.jpg
+
+# Batch parse directory without LLM and export CSV
+python main.py data/samples/ --no-llm --csv outputs/results.csv
+
+# Batch parse directory and save JSON output
+python main.py data/samples/ --no-llm -o outputs/result.json
+
+# Save OpenCV intermediate debug images
+python main.py data/samples/passport.jpg --save-debug debug_output/
 ```

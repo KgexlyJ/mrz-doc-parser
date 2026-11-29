@@ -1,84 +1,60 @@
-# 🗺️ Project Roadmap: Local ID & Passport Parser (Privacy-First)
+# Project Roadmap: Local ID & Passport Parser (Privacy-First)
 
-План развития проекта от CLI-скрипта до автономной отельной рабочей станции, оптимизированной под работу на слабых офисных ПК (CPU-only) в юрисдикции ЕС (GDPR-ready).
-
----
-
-## 📌 Текущее состояние (MVP — v0.1)
-- [x] CLI-интерфейс на Python 3.12 (обработка одиночных файлов и директорий).
-- [x] Базовый препроцессинг: поворот по EXIF, CLAHE, поиск контуров и выравнивание наклона.
-- [x] Распознавание MRZ (ICAO 9303 TD1/TD2/TD3) через `FastMRZ` + `RapidOCR` (ONNX Runtime).
-- [x] Строгая детерминированная проверка контрольных сумм ICAO (модуль 10, веса 7-3-1).
-- [x] Экспорт результатов в структурированные форматы (`JSON`, `CSV`).
-- [x] Опциональный fallback на локальную LLM (`Ollama` / `qwen2.5:3b`).
+Development plan for evolving the CLI parser into an autonomous hotel check-in workstation optimized for CPU-only office PCs under EU GDPR compliance.
 
 ---
 
-## 🚀 Фаза 1: Оптимизация под CPU («Potato PC Edition»)
-*Цель: свести время распознавания на чистом процессоре без NPU/GPU к < 0.5 сек на документ.*
+## Current State (MVP — v0.1)
 
-- [ ] **Лимит входящего разрешения:** Автоматический даунскейл входного фото до макс. 1600px по длинной стороне перед подачей в детекторы (экономия 70% CPU).
-- [x] **Двухэтапный кроп (MRZ-First):**
-  - Выделение нижней трети документа (зоны MRZ) и инференс `RapidOCR` *только* по вырезанному куску, а не по всему листу с водяными знаками.
-- [x] **Эвристический корректор символов-близнецов OCR-B:**
-  - Алгебраическая замена `O ↔ 0`, `I ↔ 1`, `S ↔ 5`, `B ↔ 8` в полях с известными масками (даты, номера) без обращения к LLM.
-  - Автоматический перебор спорных символов с пересчётом контрольной суммы.
-- [x] **Multi-pass Fallback (детерминированный):**
-  - При непрохождении чексумм — второй проход с адаптивной бинаризацией (Otsu / Adaptive Threshold) и повышением резкости вместо вызова тяжелой LLM.
+- [x] Python 3.12 CLI supporting single-file and batch directory processing.
+- [x] CV preprocessing: EXIF orientation normalization, CLAHE contrast enhancement, contour crop, and deskew.
+- [x] ICAO 9303 MRZ recognition (`TD1` / `TD2` / `TD3`) via `FastMRZ` + `RapidOCR` (ONNX Runtime).
+- [x] Deterministic ICAO modulo-10 checksum verification (weights 7-3-1).
+- [x] Structured exports (`JSON`, `CSV`).
+- [x] Optional local LLM semantic validation fallback (`Ollama` / `qwen2.5:3b`).
 
 ---
 
-## 🪪 Фаза 2: Полноценная поддержка ID-карт ЕС (VIZ — Visual Zone)
-*Цель: извлечение данных с лицевой стороны пластиковых ID-карт, где нет MRZ.*
+## Phase 1: CPU Optimization ("Potato PC Edition")
 
-- [ ] **Нормализация формата ID-1 (ISO/IEC 7810):**
-  - Перспективное выравнивание карты к строго фиксированному соотношению сторон (85.60 × 53.98 мм) и сетке пикселей (1012 × 638).
-- [ ] **Якорный поиск полей (Anchor-based extraction):**
-  - Нечёткий поиск (`rapidfuzz`) стандартных меток на языках ЕС (`Surname / Příjmení / Nom`, `Given Names / Jméno / Prénom`, `Document No. / Číslo OP`).
-  - Извлечение значений из геометрических областей справа/снизу от найденных якорей.
-- [ ] **Валидаторы форматов по странам (Regex masks):**
-  - Чешские občanky (9 цифр), словацкие, немецкие, польские и испанские идентификаторы.
-- [ ] **Сенильные проверки дат (Sanity Checks):**
-  - Проверка валидности календаря и адекватности возраста (0–120 лет) через `pydantic`.
+*Goal: keep CPU-only recognition latency below 0.5 seconds per document without NPU/GPU.*
+
+- [x] **Input Resolution Cap:** Automatic downscale to max 1600px on longest side before running detectors.
+- [x] **Two-Stage Crop (MRZ-First):** Crop the lower document third (MRZ zone) and run `RapidOCR` on the crop first.
+- [x] **OCR-B Twin Heuristic Corrector:** Deterministic `O <-> 0`, `I <-> 1`, `S <-> 5`, `B <-> 8` resolution verified by check digits.
+- [x] **Deterministic Multi-Pass Fallback:** Sharpening + Otsu / Adaptive thresholding pass on checksum failure before calling LLM.
 
 ---
 
-## 📷 Фаза 3: Hands-Free захват (USB / Документ-камера)
-*Цель: убрать необходимость нажимать кнопки или мучиться со смартфонами на стойке.*
+## Phase 2: Full EU ID Card Support (VIZ — Visual Inspection Zone)
 
-- [ ] **Модуль прямого захвата с USB-камеры (`cv2.VideoCapture`):**
-  - Поддержка любой UVC-камеры / документ-камеры / веб-камеры над столом.
-- [ ] **Zero-Click автоспуск (Motion & Focus Trigger):**
-  - Отслеживание движения в размеченной зоне (bounding box).
-  - Проверка резкости кадра через дисперсию Лапласа (`cv2.Laplacian().var()`).
-  - Автоматический запуск пайплайна при фиксации неподвижного резкого документа на 400 мс.
-- [ ] **Звуковой и визуальный отклик:**
-  - Системный звуковой сигнал (Beep) при успешной валидации контрольных сумм.
-  - Подсветка статуса (зелёный — OK, жёлтый — проверьте вручную).
+*Goal: extract fields from the front side of plastic ID cards without an MRZ.*
+
+- [ ] **ID-1 Format Normalization (ISO/IEC 7810):** Perspective warp to fixed aspect ratio (85.60 x 53.98 mm / 1012 x 638 px).
+- [ ] **Anchor-Based Field Extraction:** Fuzzy matching (`rapidfuzz`) of EU field labels and geometric region extraction.
+- [ ] **Country-Specific Format Validators:** Regex masks for Czech, Slovak, German, Polish, and Spanish IDs.
+- [ ] **Date Sanity Checks:** Calendar validity and plausible age bounds (0-120 years) in Pydantic schemas.
 
 ---
 
-## 🖨️ Фаза 4: Интеграция в отельный процесс (Убийца рутины)
-*Цель: исключить ручное переписывание данных в PMS и на бумагу.*
+## Phase 3: Hands-Free Capture (USB / Document Camera)
 
-- [ ] **Генератор печатных форм (Anti-Paper Hack):**
-  - Подстановка распарсенных данных в готовый PDF-шаблон регистрационной карточки гостя (*Přihlašovací lístek pro cizineckou policii*).
-  - Тихая отправка на офисный принтер по умолчанию (`os.startfile(..., 'print')`). Гость только ставит подпись.
-- [ ] **Буфер обмена / Auto-Type эмулятор:**
-  - Хоткей для автоматической вставки данных гостя по полям открытой веб-формы (Cizinecká policie / отельная PMS) через `pyautogui` или `keyboard`.
-- [ ] **Локальный REST API (FastAPI):**
-  - Легковесный локальный эндпоинт `POST /api/v1/scan` для интеграции с внешними системами или киосками.
+- [ ] **Direct USB Camera Capture (`cv2.VideoCapture`):** Support standard UVC document and web cameras.
+- [ ] **Zero-Click Auto-Trigger:** Motion detection + Laplacian focus variance check over 400 ms stable window.
+- [ ] **Audio & Visual Feedback:** System beep on valid checksums and status highlight.
 
 ---
 
-## 📦 Фаза 5: Упаковка в портфолио / Продукт
-*Цель: превратить код в коммерческий кейс для трудоустройства в PropTech / Mews.*
+## Phase 4: Hotel Workflow Integration
 
-- [ ] **Бенчмарки и метрики:**
-  - Таблица сравнения точности и времени обработки (CPU vs GPU vs NPU).
-  - Датасет синтетических обезличенных паспортов для регрессионного тестирования (`pytest`).
-- [ ] **Автономная сборка (One-Click Runner):**
-  - Сборка в один исполняемый файл под Windows через PyInstaller / Nuitka, не требующий ручной установки Python и зависимостей оператором.
-- [ ] **Презентация и демонстрация:**
-  - Короткая демонстрационная GIF-анимация в README (положил документ под камеру → 0.4 сек → распечатанный бланк / заполненная форма).
-  - Акцент в документации на соответствие GDPR (100% in-memory processing, zero-disk retention).
+- [ ] **Printable Registration Form Generator:** Populate police/guest registration PDF templates for silent printing.
+- [ ] **Clipboard / Auto-Type Helper:** Hotkey-driven field typing into hotel PMS or border police web forms.
+- [ ] **Local REST API (FastAPI):** Loopback-only `POST /api/v1/scan` endpoint for kiosk/PMS integration.
+
+---
+
+## Phase 5: Packaging & Benchmarks
+
+- [ ] **Benchmarks & Regression Dataset:** Latency/accuracy matrix across hardware and synthetic anonymized fixtures.
+- [ ] **Standalone Windows Bundle:** Single-executable packaging via PyInstaller / Nuitka.
+- [ ] **Portfolio Demo:** Short workflow GIF and GDPR zero-disk-retention documentation.

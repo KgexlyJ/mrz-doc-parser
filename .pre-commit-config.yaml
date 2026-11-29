@@ -1,0 +1,33 @@
+repos:
+  - repo: local
+    hooks:
+      - id: ruff-check
+        name: ruff-check
+        entry: python scripts/run_venv_tool.py ruff check .
+        language: system
+        pass_filenames: false
+        always_run: true
+      - id: ruff-format
+        name: ruff-format
+        entry: python scripts/run_venv_tool.py ruff format --check .
+        language: system
+        pass_filenames: false
+        always_run: true
+      - id: import-linter
+        name: import-linter
+        entry: python scripts/run_venv_tool.py importlinter.cli
+        language: system
+        pass_filenames: false
+        always_run: true
+      - id: generate-schema-docs
+        name: generate-schema-docs
+        entry: python scripts/run_venv_tool.py scripts/generate_schema_docs.py
+        language: system
+        pass_filenames: false
+        always_run: true
+      - id: pytest
+        name: pytest
+        entry: python scripts/run_venv_tool.py pytest -q
+        language: system
+        pass_filenames: false
+        always_run: true

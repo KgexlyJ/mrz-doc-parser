@@ -5,9 +5,11 @@ import sys
 from pathlib import Path
 
 from main import main as cli_main
-from src.exporter import CSV_COLUMNS, export_results_to_csv
-from src.schemas import DocumentType, ExtractedFields, MRZData, PassportParseResult
-from tests.test_pipeline import _render_synthetic_eu_id_card, _render_synthetic_passport
+from src.adapters.csv_exporter import export_results_to_csv
+from src.domain.csv_mapper import CSV_COLUMNS
+from src.domain.schemas import DocumentType, ExtractedFields, MRZData, PassportParseResult
+
+from tests.document_renderer import render_synthetic_eu_id_card, render_synthetic_passport
 
 
 def test_export_results_to_csv_columns_and_values(tmp_path: Path) -> None:
@@ -70,8 +72,8 @@ def test_export_results_to_csv_columns_and_values(tmp_path: Path) -> None:
 def test_cli_batch_directory_to_csv(tmp_path: Path, monkeypatch) -> None:
     samples_dir = tmp_path / "samples"
     samples_dir.mkdir()
-    _render_synthetic_passport(samples_dir / "01_passport.png")
-    _render_synthetic_eu_id_card(samples_dir / "02_eu_id.png")
+    render_synthetic_passport(samples_dir / "01_passport.png")
+    render_synthetic_eu_id_card(samples_dir / "02_eu_id.png")
 
     csv_out = tmp_path / "results.csv"
     monkeypatch.setattr(

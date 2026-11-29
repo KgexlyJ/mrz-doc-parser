@@ -2,71 +2,9 @@ from __future__ import annotations
 
 import datetime as dt
 import re
-from dataclasses import dataclass
-from typing import Any, Optional
+from typing import Optional
 
-import numpy as np
-
-
-@dataclass
-class OCRBox:
-    text: str
-    confidence: float
-    bbox: list[list[float]]
-
-    @property
-    def x_min(self) -> float:
-        return min(pt[0] for pt in self.bbox)
-
-    @property
-    def y_min(self) -> float:
-        return min(pt[1] for pt in self.bbox)
-
-    @property
-    def y_max(self) -> float:
-        return max(pt[1] for pt in self.bbox)
-
-    @property
-    def y_center(self) -> float:
-        return (self.y_min + self.y_max) / 2.0
-
-    @property
-    def height(self) -> float:
-        return max(1.0, self.y_max - self.y_min)
-
-
-class LocalOCREngine:
-    """Lazy-loaded local ONNX OCR engine using RapidOCR (100% offline)."""
-
-    def __init__(self) -> None:
-        self._engine: Any = None
-
-    def _ensure_loaded(self) -> Any:
-        if self._engine is None:
-            from rapidocr_onnxruntime import RapidOCR
-
-            self._engine = RapidOCR()
-        return self._engine
-
-    def recognize(self, image: np.ndarray) -> list[OCRBox]:
-        engine = self._ensure_loaded()
-        result, _ = engine(image)
-        if not result:
-            return []
-
-        boxes: list[OCRBox] = []
-        for item in result:
-            bbox, text, conf = item
-            if text and str(text).strip():
-                boxes.append(
-                    OCRBox(
-                        text=str(text).strip(),
-                        confidence=float(conf),
-                        bbox=[[float(p[0]), float(p[1])] for p in bbox],
-                    )
-                )
-        boxes.sort(key=lambda b: (b.y_center, b.x_min))
-        return boxes
+from src.domain.schemas import OCRBox
 
 
 def merge_boxes_into_lines(boxes: list[OCRBox]) -> list[str]:
@@ -100,7 +38,6 @@ def extract_visual_hints(ocr_lines: list[str]) -> dict[str, Optional[str]]:
     all_text = "\n".join(ocr_lines)
     current_year = dt.date.today().year
 
-    # Find dates in DD.MM.YYYY, DD/MM/YYYY, DD-MM-YYYY, or DD MM YYYY
     date_candidates: list[dt.date] = []
     for match in re.finditer(r"\b(\d{2})[./\-\s](\d{2})[./\-\s]((?:19|20)\d{2})\b", all_text):
         day, month, year = int(match.group(1)), int(match.group(2)), int(match.group(3))

@@ -1,0 +1,34 @@
+[importlinter]
+root_package = src
+include_external_packages = True
+
+[importlinter:contract:three_tier_layers]
+name = Three-Tier Boundary Layers (Application -> Adapters -> Ports -> Domain)
+type = layers
+layers =
+    src.application
+    src.adapters
+    src.ports
+    src.domain
+
+[importlinter:contract:pure_domain_no_infrastructure]
+name = Pure Domain and Ports Must Not Import Infrastructure Libraries
+type = forbidden
+source_modules =
+    src.domain
+    src.ports
+forbidden_modules =
+    httpx
+    cv2
+    PIL
+    rapidocr_onnxruntime
+    fastmrz
+    numpy
+
+[importlinter:contract:application_uses_ports_only]
+name = Application Layer Depends Only on Ports and Domain
+type = forbidden
+source_modules =
+    src.application
+forbidden_modules =
+    src.adapters
