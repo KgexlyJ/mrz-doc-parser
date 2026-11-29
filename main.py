@@ -10,6 +10,7 @@ from src.adapters.camera_auto_trigger import (
     DEFAULT_FOCUS_THRESHOLD,
     DEFAULT_MOTION_THRESHOLD,
     DEFAULT_STABILITY_WINDOW_MS,
+    BufferedSharpFrame,
 )
 from src.adapters.csv_exporter import CSVResultExporter
 from src.adapters.fastmrz_adapter import FastMRZAdapter
@@ -25,6 +26,7 @@ from src.adapters.opencv_camera_adapter import (
 )
 from src.adapters.opencv_preprocessor import OpenCVPreprocessor
 from src.adapters.rapidocr_adapter import RapidOCRAdapter
+from src.application.camera_standby import StrictChecksumGate
 from src.application.parsing_pipeline import PassportParsingPipeline
 from src.domain.schemas import PassportParseResult, ValidationReport
 from src.ports.result_exporter import ResultExporterPort
@@ -169,6 +171,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Disable contour-based document presence gate for auto-trigger.",
     )
     parser.add_argument(
+        "--no-strict-checksum",
+        action="store_true",
+        help="Disable strict ICAO 9303 checksum gating and return after the first camera capture attempt.",
+    )
+    parser.add_argument(
         "--consensus-frames",
         type=int,
         default=DEFAULT_CONSENSUS_FRAMES,
@@ -237,6 +244,29 @@ def main() -> int:
         camera = OpenCVCameraAdapter()
         pipeline = build_default_pipeline()
         source_label = f"camera:{device_id}"
+        gate = (
+            None
+            if args.no_strict_checksum
+            else StrictChecksumGate(
+                pipeline=pipeline,
+                source_label=source_label,
+                use_llm=not args.no_llm,
+                llm_model=args.model,
+                ollama_url=args.ollama_url,
+                save_debug_dir=args.save_debug,
+                on_reject=lambda attempt, reason: print(f"[Standby #{attempt}] {reason}", file=sys.stderr),
+            )
+        )
+
+        def _validate_camera_batch(batch: list[BufferedSharpFrame]) -> tuple[bool, str | None]:
+            assert gate is not None
+            outcome = gate.evaluate_images(
+                images=[item.frame for item in batch],
+                focus_scores=[item.focus_score for item in batch],
+            )
+            return outcome.passed, outcome.reason
+
+        frame_validator = _validate_camera_batch if gate is not None else None
         try:
             if args.consensus_frames == 1:
                 frame = capture_frame_from_camera(
@@ -251,6 +281,7 @@ def main() -> int:
                     focus_threshold=args.focus_threshold,
                     stability_window_ms=args.stability_ms,
                     require_document_presence=not args.no_document_gate,
+                    frame_validator=frame_validator,
                 )
                 if frame is None:
                     print("Camera capture cancelled.", file=sys.stderr)
@@ -271,6 +302,7 @@ def main() -> int:
                     stability_window_ms=args.stability_ms,
                     require_document_presence=not args.no_document_gate,
                     consensus_frames=args.consensus_frames,
+                    frame_validator=frame_validator,
                 )
                 if not captured_frames:
                     print("Camera capture cancelled.", file=sys.stderr)
@@ -281,34 +313,37 @@ def main() -> int:
             print(f"Camera error: {exc}", file=sys.stderr)
             return 1
 
-        try:
-            if len(frames_to_parse) == 1:
-                result = pipeline.parse_frame(
-                    image=frames_to_parse[0],
-                    source_label=source_label,
-                    use_llm=not args.no_llm,
-                    llm_model=args.model,
-                    ollama_url=args.ollama_url,
-                    save_debug_dir=args.save_debug,
+        if gate is not None and gate.last_valid_result is not None:
+            result = gate.last_valid_result
+        else:
+            try:
+                if len(frames_to_parse) == 1:
+                    result = pipeline.parse_frame(
+                        image=frames_to_parse[0],
+                        source_label=source_label,
+                        use_llm=not args.no_llm,
+                        llm_model=args.model,
+                        ollama_url=args.ollama_url,
+                        save_debug_dir=args.save_debug,
+                    )
+                else:
+                    result = pipeline.parse_frames(
+                        images=frames_to_parse,
+                        focus_scores=focus_scores,
+                        source_label=source_label,
+                        use_llm=not args.no_llm,
+                        llm_model=args.model,
+                        ollama_url=args.ollama_url,
+                        save_debug_dir=args.save_debug,
+                    )
+            except Exception as exc:
+                result = PassportParseResult(
+                    source_file=source_label,
+                    validation=ValidationReport(
+                        is_valid=False,
+                        warnings=[f"Failed to process camera frame: {exc}"],
+                    ),
                 )
-            else:
-                result = pipeline.parse_frames(
-                    images=frames_to_parse,
-                    focus_scores=focus_scores,
-                    source_label=source_label,
-                    use_llm=not args.no_llm,
-                    llm_model=args.model,
-                    ollama_url=args.ollama_url,
-                    save_debug_dir=args.save_debug,
-                )
-        except Exception as exc:
-            result = PassportParseResult(
-                source_file=source_label,
-                validation=ValidationReport(
-                    is_valid=False,
-                    warnings=[f"Failed to process camera frame: {exc}"],
-                ),
-            )
         _write_outputs([result], single_item=True, output_path=args.output, csv_path_arg=args.csv)
         return 0
 

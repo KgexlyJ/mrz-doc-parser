@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Optional
+from typing import Callable, Optional
 
 import cv2
 import numpy as np
@@ -11,6 +11,8 @@ from src.adapters.camera_auto_trigger import (
     extract_guide_roi,
 )
 from src.ports.camera_port import CameraCapturePort
+
+FrameValidationCallback = Callable[[list[BufferedSharpFrame]], tuple[bool, Optional[str]]]
 
 
 def score_frame_focus(frame: np.ndarray) -> float:
@@ -85,3 +87,27 @@ def collect_manual_burst(
             )
         )
     return burst
+
+
+def capture_headless_until_valid(
+    camera: CameraCapturePort,
+    device_id: int | str,
+    warmup_frames: int,
+    consensus_frames: int,
+    frame_validator: Optional[FrameValidationCallback] = None,
+) -> list[BufferedSharpFrame]:
+    """Keep headless camera stream open until captured frames satisfy frame_validator."""
+    current_warmup = warmup_frames
+    while True:
+        captured = capture_headless_frames(
+            camera=camera,
+            device_id=device_id,
+            warmup_frames=current_warmup,
+            consensus_frames=consensus_frames,
+        )
+        if frame_validator is None:
+            return captured
+        passed, _ = frame_validator(captured)
+        if passed:
+            return captured
+        current_warmup = 1

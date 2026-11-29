@@ -190,3 +190,20 @@ def merge_llm_fields(
         merged_fields.full_name and merged_fields.date_of_birth and merged_fields.full_document_number
     )
     return merged_fields, base_report
+
+
+def passes_strict_icao_checksums(mrz: Optional[MRZData]) -> bool:
+    """Return True only when MRZ is present and 100% of ICAO 9303 check digits pass."""
+    if mrz is None or not mrz.checksums_valid or not mrz.checksum_details:
+        return False
+    return all(mrz.checksum_details.values())
+
+
+def describe_checksum_gate_failure(mrz: Optional[MRZData]) -> str:
+    """Build a concise diagnostic reason when strict ICAO 9303 checksum gating rejects a scan."""
+    if mrz is None:
+        return "MRZ not detected - keep document inside frame"
+    failed = [name for name, passed in mrz.checksum_details.items() if not passed]
+    if failed:
+        return f"ICAO checksum failed ({', '.join(failed)}) - rescanning"
+    return "ICAO 9303 check digits failed - rescanning"

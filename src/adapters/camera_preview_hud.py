@@ -97,6 +97,7 @@ def draw_preview_overlay(
     auto_trigger_status: Optional[AutoTriggerStatus] = None,
     motion_threshold: float = DEFAULT_MOTION_THRESHOLD,
     focus_threshold: float = DEFAULT_FOCUS_THRESHOLD,
+    standby_message: Optional[str] = None,
 ) -> np.ndarray:
     """Create a display copy with framing guide, auto-trigger HUD, and hotkey hints."""
     display = frame.copy()
@@ -131,4 +132,15 @@ def draw_preview_overlay(
         2,
         cv2.LINE_AA,
     )
+    if standby_message:
+        cv2.putText(
+            display,
+            f"Standby: {standby_message}",
+            (20, 62),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.55,
+            (0, 165, 255),
+            2,
+            cv2.LINE_AA,
+        )
     return display

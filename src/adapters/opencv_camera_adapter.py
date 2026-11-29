@@ -14,7 +14,11 @@ from src.adapters.camera_auto_trigger import (
     BufferedSharpFrame,
     FrameStabilityDetector,
 )
-from src.adapters.camera_burst_capture import capture_headless_frames, collect_manual_burst
+from src.adapters.camera_burst_capture import (
+    FrameValidationCallback,
+    capture_headless_until_valid,
+    collect_manual_burst,
+)
 from src.adapters.camera_preview_hud import draw_preview_overlay
 from src.ports.camera_port import CameraCapturePort
 
@@ -138,6 +142,7 @@ def capture_frames_from_camera(
     require_document_presence: bool = True,
     stability_detector: Optional[FrameStabilityDetector] = None,
     consensus_frames: int = DEFAULT_CONSENSUS_FRAMES,
+    frame_validator: Optional[FrameValidationCallback] = None,
 ) -> Optional[list[BufferedSharpFrame]]:
     """Capture 1 or more consecutive sharp frames from a UVC camera for consensus parsing."""
     if consensus_frames < 1:
@@ -147,11 +152,12 @@ def capture_frames_from_camera(
 
     try:
         if not preview:
-            return capture_headless_frames(
+            return capture_headless_until_valid(
                 camera=camera,
                 device_id=device_id,
                 warmup_frames=warmup_frames,
                 consensus_frames=consensus_frames,
+                frame_validator=frame_validator,
             )
 
         detector = stability_detector
@@ -166,6 +172,7 @@ def capture_frames_from_camera(
                 consensus_frames=consensus_frames,
             )
 
+        standby_message: Optional[str] = None
         while True:
             ok, frame = camera.read_frame()
             if not ok or frame is None:
@@ -177,20 +184,37 @@ def capture_frames_from_camera(
                 auto_trigger_status=status,
                 motion_threshold=detector.motion_threshold if detector is not None else motion_threshold,
                 focus_threshold=detector.focus_threshold if detector is not None else focus_threshold,
+                standby_message=standby_message,
             )
             cv2.imshow(window_name, display)
+
+            candidate_frames: Optional[list[BufferedSharpFrame]] = None
             if status is not None and status.triggered:
                 if detector is not None and detector.sharp_frames:
-                    return detector.sharp_frames
-                return [BufferedSharpFrame(frame=frame, focus_score=status.focus_score, frame_index=0)]
+                    candidate_frames = detector.sharp_frames
+                else:
+                    candidate_frames = [
+                        BufferedSharpFrame(frame=frame, focus_score=status.focus_score, frame_index=0)
+                    ]
 
             key = cv2.waitKey(1) & 0xFF
-            if key in (32, 13):  # SPACE or ENTER
+            if key in (32, 13) and candidate_frames is None:  # SPACE or ENTER
                 if detector is not None and detector.sharp_frames:
-                    return detector.sharp_frames
-                return collect_manual_burst(camera, frame, consensus_frames=consensus_frames)
+                    candidate_frames = detector.sharp_frames
+                else:
+                    candidate_frames = collect_manual_burst(camera, frame, consensus_frames=consensus_frames)
             if key in (27, ord("q"), ord("Q")):  # ESC or Q
                 return None
+
+            if candidate_frames is not None:
+                if frame_validator is None:
+                    return candidate_frames
+                passed, reason = frame_validator(candidate_frames)
+                if passed:
+                    return candidate_frames
+                standby_message = reason or "ICAO 9303 checksum check failed - rescanning"
+                if detector is not None:
+                    detector.reset()
 
             try:
                 if cv2.getWindowProperty(window_name, cv2.WND_PROP_VISIBLE) < 1:
@@ -223,6 +247,7 @@ def capture_frame_from_camera(
     startup_delay_ms: int = DEFAULT_AUTO_TRIGGER_STARTUP_MS,
     require_document_presence: bool = True,
     stability_detector: Optional[FrameStabilityDetector] = None,
+    frame_validator: Optional[FrameValidationCallback] = None,
 ) -> Optional[np.ndarray]:
     """Open a UVC camera, capture a document frame (auto-trigger, manual, or headless), and release."""
     frames = capture_frames_from_camera(
@@ -242,6 +267,7 @@ def capture_frame_from_camera(
         require_document_presence=require_document_presence,
         stability_detector=stability_detector,
         consensus_frames=1,
+        frame_validator=frame_validator,
     )
     if not frames:
         return None
