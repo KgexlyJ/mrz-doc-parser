@@ -40,24 +40,36 @@ def save_image(image: np.ndarray, output_path: str | Path) -> None:
     path.write_bytes(encoded.tobytes())
 
 
-def resize_for_ocr(image: np.ndarray, max_dim: int = 2000, min_width: int = 900) -> np.ndarray:
-    """Resize overly large or overly small images while preserving aspect ratio."""
+DEFAULT_MAX_IMAGE_DIM = 1600
+
+
+def resize_for_ocr(
+    image: np.ndarray,
+    max_dim: int = DEFAULT_MAX_IMAGE_DIM,
+    min_width: int = 900,
+) -> np.ndarray:
+    """Resize overly large or overly small images while preserving aspect ratio.
+
+    Images whose longest side exceeds ``max_dim`` (1600px by default) are downscaled
+    before running document, MRZ, and OCR detectors to save CPU time.
+    """
     h, w = image.shape[:2]
     longest = max(h, w)
     if longest > max_dim:
         scale = max_dim / float(longest)
         return cv2.resize(
             image,
-            (int(w * scale), int(h * scale)),
+            (max(1, int(round(w * scale))), max(1, int(round(h * scale)))),
             interpolation=cv2.INTER_AREA,
         )
     if w < min_width:
-        scale = min_width / float(w)
-        return cv2.resize(
-            image,
-            (int(w * scale), int(h * scale)),
-            interpolation=cv2.INTER_CUBIC,
-        )
+        scale = min(min_width / float(w), max_dim / float(longest))
+        if scale > 1.0:
+            return cv2.resize(
+                image,
+                (max(1, int(round(w * scale))), max(1, int(round(h * scale)))),
+                interpolation=cv2.INTER_CUBIC,
+            )
     return image
 
 
@@ -176,10 +188,11 @@ def enhance_contrast(image: np.ndarray) -> np.ndarray:
 def preprocess_pipeline(
     image_path: str | Path,
     save_debug_dir: Optional[str | Path] = None,
+    max_dim: int = DEFAULT_MAX_IMAGE_DIM,
 ) -> dict[str, np.ndarray]:
     """Run full CV preprocessing and return image variants for OCR & MRZ extraction."""
     original = load_image(image_path)
-    oriented = resize_for_ocr(original)
+    oriented = resize_for_ocr(original, max_dim=max_dim)
     cropped, was_cropped = detect_and_crop_document(oriented)
     deskewed = deskew_image(cropped)
     enhanced = enhance_contrast(deskewed)

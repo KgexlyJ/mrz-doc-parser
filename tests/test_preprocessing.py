@@ -28,12 +28,33 @@ def test_unicode_path_save_and_load(tmp_path: Path) -> None:
 
 def test_resize_for_ocr() -> None:
     small = np.zeros((200, 300, 3), dtype=np.uint8)
-    upscaled = resize_for_ocr(small, max_dim=2000, min_width=900)
-    assert upscaled.shape[1] == 900
+    upscaled = resize_for_ocr(small)
+    assert upscaled.shape == (600, 900, 3)
 
-    large = np.zeros((3000, 4000, 3), dtype=np.uint8)
-    downscaled = resize_for_ocr(large, max_dim=2000, min_width=900)
-    assert max(downscaled.shape[:2]) == 2000
+    large_landscape = np.zeros((3000, 4000, 3), dtype=np.uint8)
+    downscaled_landscape = resize_for_ocr(large_landscape)
+    assert downscaled_landscape.shape == (1200, 1600, 3)
+    assert max(downscaled_landscape.shape[:2]) == 1600
+
+    large_portrait = np.zeros((3200, 1800, 3), dtype=np.uint8)
+    downscaled_portrait = resize_for_ocr(large_portrait)
+    assert downscaled_portrait.shape == (1600, 900, 3)
+    assert max(downscaled_portrait.shape[:2]) == 1600
+
+    tall_narrow = np.zeros((1200, 300, 3), dtype=np.uint8)
+    capped_upscale = resize_for_ocr(tall_narrow)
+    assert max(capped_upscale.shape[:2]) == 1600
+
+
+def test_preprocess_pipeline_enforces_1600px_limit(tmp_path: Path) -> None:
+    oversized = np.full((2400, 3200, 3), 240, dtype=np.uint8)
+    img_path = tmp_path / "oversized.png"
+    save_image(oversized, img_path)
+
+    variants = preprocess_pipeline(img_path)
+    for variant in variants.values():
+        assert max(variant.shape[:2]) <= 1600
+    assert max(variants["oriented"].shape[:2]) == 1600
 
 
 def test_detect_and_crop_document_and_pipeline(tmp_path: Path) -> None:
