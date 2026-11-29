@@ -35,6 +35,7 @@ class ExtractedFields(BaseModel):
     surname: Optional[str] = Field(default=None, description="Фамилия")
     given_names: Optional[str] = Field(default=None, description="Имя / Имена")
     patronymic: Optional[str] = Field(default=None, description="Отчество (при наличии)")
+    nationality: Optional[str] = Field(default=None, description="Гражданство (3-буквенный код ICAO)")
     date_of_birth: Optional[str] = Field(default=None, description="Дата рождения (YYYY-MM-DD)")
     document_series: Optional[str] = Field(default=None, description="Серия паспорта (если выделяется)")
     document_number: Optional[str] = Field(default=None, description="Номер паспорта / удостоверения")

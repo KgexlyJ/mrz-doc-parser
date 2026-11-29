@@ -43,7 +43,13 @@ ollama pull qwen2.5:3b
 .\.venv\Scripts\python.exe main.py data/samples/passport.jpg
 ```
 
-Распознать папку изображений без LLM (только CV + OCR + ICAO контрольные суммы) и сохранить JSON:
+Распознать папку `data/samples/` без LLM и выгрузить таблицу в CSV (фамилия, имя, гражданство, номер паспорта/ID):
+```powershell
+.\.venv\Scripts\python.exe main.py data/samples/ --no-llm --csv outputs/results.csv
+```
+*(Можно также указать только `--csv`, тогда по умолчанию будет обработана папка `data/samples`.)*
+
+Распознать папку изображений с сохранением в JSON:
 ```powershell
 .\.venv\Scripts\python.exe main.py data/samples/ --no-llm -o outputs/result.json
 ```

@@ -77,6 +77,7 @@ def deterministic_validate(
         surname = mrz.surname
         given_names = mrz.given_names
         full_name = " ".join(part for part in [surname, given_names] if part) or None
+        nationality = mrz.nationality or mrz.issuing_country
         dob = mrz.date_of_birth
         series, number, full_num = split_series_and_number(
             mrz.document_number, mrz.issuing_country, visual_hints
@@ -109,6 +110,7 @@ def deterministic_validate(
         surname = None
         given_names = None
         full_name = None
+        nationality = None
         mrz_raw = None
         confidence = 0.2 if (dob or full_num) else 0.0
         is_valid = False
@@ -118,6 +120,7 @@ def deterministic_validate(
         surname=surname,
         given_names=given_names,
         patronymic=None,
+        nationality=nationality,
         date_of_birth=dob,
         document_series=series,
         document_number=number,
@@ -196,7 +199,7 @@ def validate_with_local_llm(
         "unless visual OCR reveals native diacritics or Cyrillic/patronymic for full_name.\n"
         "3. Split document_series and document_number only when document clearly has a separate series "
         "(e.g. 2-digit Russian foreign passport series + 7-digit number).\n"
-        "4. Output JSON keys exactly: surname, given_names, patronymic, full_name, date_of_birth (YYYY-MM-DD), "
+        "4. Output JSON keys exactly: surname, given_names, patronymic, full_name, nationality, date_of_birth (YYYY-MM-DD), "
         "document_series, document_number, full_document_number, warnings (list of strings), corrections (list of strings).\n\n"
         f"Document type: {document_type.value}\n"
         f"MRZ parsed draft: {json.dumps(mrz.model_dump() if mrz else None, ensure_ascii=False)}\n"
@@ -228,6 +231,7 @@ def validate_with_local_llm(
             given_names=llm_data.get("given_names") or base_fields.given_names,
             patronymic=llm_data.get("patronymic") or base_fields.patronymic,
             full_name=llm_data.get("full_name") or base_fields.full_name,
+            nationality=llm_data.get("nationality") or base_fields.nationality,
             date_of_birth=llm_data.get("date_of_birth") or base_fields.date_of_birth,
             document_series=llm_data.get("document_series") if llm_data.get("document_series") is not None else base_fields.document_series,
             document_number=llm_data.get("document_number") or base_fields.document_number,

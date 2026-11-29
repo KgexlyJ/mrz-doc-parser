@@ -5,22 +5,24 @@ import json
 import sys
 from pathlib import Path
 
+from src.exporter import export_results_to_csv
 from src.local_llm import DEFAULT_OLLAMA_URL, list_local_ollama_models
 from src.pipeline import PassportParsingPipeline
+from src.schemas import PassportParseResult, ValidationReport
 
 SUPPORTED_EXTENSIONS = {".jpg", ".jpeg", ".png", ".bmp", ".tif", ".tiff", ".webp"}
+DEFAULT_SAMPLES_DIR = Path("data/samples")
 
 
 def collect_images(input_path: Path) -> list[Path]:
     if input_path.is_file():
         return [input_path]
     if input_path.is_dir():
-        files = [
+        return [
             p
             for p in sorted(input_path.iterdir())
             if p.is_file() and p.suffix.lower() in SUPPORTED_EXTENSIONS
         ]
-        return files
     raise FileNotFoundError(f"Path does not exist: {input_path}")
 
 
@@ -31,7 +33,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "input_path",
         nargs="?",
-        help="Path to an image file or a directory of document images.",
+        default=None,
+        help="Path to an image file or directory (defaults to data/samples when --csv is set).",
     )
     parser.add_argument(
         "-o",
@@ -39,6 +42,13 @@ def build_arg_parser() -> argparse.ArgumentParser:
         type=str,
         default=None,
         help="Optional path to save JSON results.",
+    )
+    parser.add_argument(
+        "-c",
+        "--csv",
+        type=str,
+        default=None,
+        help="Optional path to save results in CSV format (Surname, Given Names, Nationality, Document Number).",
     )
     parser.add_argument(
         "--model",
@@ -85,28 +95,42 @@ def main() -> int:
         return 0
 
     if not args.input_path:
-        parser.print_help()
-        return 1
+        if args.csv:
+            input_path = DEFAULT_SAMPLES_DIR
+        else:
+            parser.print_help()
+            return 1
+    else:
+        input_path = Path(args.input_path)
 
-    input_path = Path(args.input_path)
     image_files = collect_images(input_path)
     if not image_files:
         print(f"No supported image files found in: {input_path}", file=sys.stderr)
         return 1
 
     pipeline = PassportParsingPipeline()
-    results = []
+    parsed_results: list[PassportParseResult] = []
     for img_path in image_files:
-        result = pipeline.parse_image(
-            image_path=img_path,
-            use_llm=not args.no_llm,
-            llm_model=args.model,
-            ollama_url=args.ollama_url,
-            save_debug_dir=args.save_debug,
-        )
-        results.append(result.model_dump(mode="json"))
+        try:
+            result = pipeline.parse_image(
+                image_path=img_path,
+                use_llm=not args.no_llm,
+                llm_model=args.model,
+                ollama_url=args.ollama_url,
+                save_debug_dir=args.save_debug,
+            )
+        except Exception as exc:
+            result = PassportParseResult(
+                source_file=str(img_path),
+                validation=ValidationReport(
+                    is_valid=False,
+                    warnings=[f"Failed to process image: {exc}"],
+                ),
+            )
+        parsed_results.append(result)
 
-    payload = results[0] if len(results) == 1 and input_path.is_file() else results
+    json_items = [r.model_dump(mode="json") for r in parsed_results]
+    payload = json_items[0] if len(json_items) == 1 and input_path.is_file() else json_items
     formatted_json = json.dumps(payload, indent=2, ensure_ascii=False)
     print(formatted_json)
 
@@ -114,6 +138,10 @@ def main() -> int:
         out_path = Path(args.output)
         out_path.parent.mkdir(parents=True, exist_ok=True)
         out_path.write_text(formatted_json, encoding="utf-8")
+
+    if args.csv:
+        csv_path = export_results_to_csv(parsed_results, args.csv)
+        print(f"CSV exported ({len(parsed_results)} rows): {csv_path}", file=sys.stderr)
 
     return 0
 
