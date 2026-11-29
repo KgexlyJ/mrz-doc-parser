@@ -185,6 +185,27 @@ def enhance_contrast(image: np.ndarray) -> np.ndarray:
     return cv2.addWeighted(bgr, 1.25, gaussian, -0.25, 0)
 
 
+DEFAULT_MRZ_BOTTOM_FRACTION = 0.40
+
+
+def crop_mrz_zone(
+    image: np.ndarray,
+    bottom_fraction: float = DEFAULT_MRZ_BOTTOM_FRACTION,
+) -> np.ndarray:
+    """Crop the lower third/bottom region of the document where the MRZ zone resides.
+
+    Defaulting to the bottom 40% covers both 2-line (TD2/TD3) and 3-line (TD1)
+    ICAO 9303 MRZ blocks while excluding upper watermarks and visual zone text.
+    """
+    if not (0.0 < bottom_fraction <= 1.0):
+        raise ValueError(f"bottom_fraction must be in (0, 1], got {bottom_fraction}")
+    h, w = image.shape[:2]
+    if h == 0 or w == 0:
+        return image
+    y_start = max(0, min(h - 1, int(round(h * (1.0 - bottom_fraction)))))
+    return image[y_start:h, 0:w].copy()
+
+
 def preprocess_pipeline(
     image_path: str | Path,
     save_debug_dir: Optional[str | Path] = None,
@@ -196,11 +217,13 @@ def preprocess_pipeline(
     cropped, was_cropped = detect_and_crop_document(oriented)
     deskewed = deskew_image(cropped)
     enhanced = enhance_contrast(deskewed)
+    mrz_crop = crop_mrz_zone(enhanced)
 
     variants = {
         "oriented": oriented,
         "deskewed": deskewed,
         "enhanced": enhanced,
+        "mrz_crop": mrz_crop,
     }
     if was_cropped:
         variants["cropped"] = cropped

@@ -12,7 +12,7 @@ from src.local_llm import (
 )
 from src.mrz_parser import extract_mrz_from_ocr_lines, parse_mrz_lines
 from src.ocr import LocalOCREngine, extract_visual_hints, merge_boxes_into_lines
-from src.preprocessing import preprocess_pipeline
+from src.preprocessing import crop_mrz_zone, preprocess_pipeline
 from src.schemas import DocumentType, MRZData, PassportParseResult
 
 
@@ -79,6 +79,42 @@ class PassportParsingPipeline:
             return DocumentType.ID_CARD_TD2
         return DocumentType.UNKNOWN
 
+    def _detect_mrz_first(
+        self, variants: dict[str, np.ndarray]
+    ) -> tuple[Optional[MRZData], list[str]]:
+        """Stage 1 (MRZ-First): run RapidOCR only on the cropped bottom MRZ zone."""
+        best_mrz: Optional[MRZData] = None
+        best_lines: list[str] = []
+        best_score = -1
+
+        crop_candidates: list[np.ndarray] = []
+        if "mrz_crop" in variants:
+            crop_candidates.append(variants["mrz_crop"])
+        elif "enhanced" in variants:
+            crop_candidates.append(crop_mrz_zone(variants["enhanced"]))
+
+        if "deskewed" in variants:
+            crop_candidates.append(crop_mrz_zone(variants["deskewed"]))
+
+        for mrz_crop in crop_candidates:
+            boxes = self._ocr_engine.recognize(mrz_crop)
+            if not boxes:
+                continue
+            lines = merge_boxes_into_lines(boxes)
+            parsed = extract_mrz_from_ocr_lines(lines)
+            score = self._score_mrz(parsed)
+            if score > best_score:
+                best_score = score
+                best_mrz = parsed
+                best_lines = lines
+            elif not best_lines:
+                best_lines = lines
+
+            if parsed is not None and parsed.checksums_valid:
+                return parsed, lines
+
+        return best_mrz, best_lines
+
     def parse_image(
         self,
         image_path: str | Path,
@@ -91,28 +127,34 @@ class PassportParsingPipeline:
         path = Path(image_path)
         variants = preprocess_pipeline(path, save_debug_dir=save_debug_dir)
 
-        # 1. Visual OCR on enhanced image (and fallback to deskewed if empty)
-        ocr_boxes = self._ocr_engine.recognize(variants["enhanced"])
-        if not ocr_boxes:
-            ocr_boxes = self._ocr_engine.recognize(variants["deskewed"])
-        ocr_lines = merge_boxes_into_lines(ocr_boxes)
+        # Stage 1 (MRZ-First): Run RapidOCR ONLY on the cropped bottom MRZ zone
+        best_mrz, ocr_lines = self._detect_mrz_first(variants)
 
-        # 2. MRZ extraction via specialized FastMRZ + RapidOCR fallback
-        fastmrz_result = self._detect_mrz_with_fastmrz(variants)
-        ocr_mrz_result = extract_mrz_from_ocr_lines(ocr_lines)
-
-        if self._score_mrz(fastmrz_result) >= self._score_mrz(ocr_mrz_result):
-            best_mrz = fastmrz_result
-        else:
-            best_mrz = ocr_mrz_result
-
-        # If enhanced OCR missed MRZ, try oriented OCR lines for MRZ fallback
+        # Stage 2 (Fallback): Only run FastMRZ and full-page OCR if MRZ-First did not validate
         if best_mrz is None or not best_mrz.checksums_valid:
-            alt_boxes = self._ocr_engine.recognize(variants["oriented"])
-            alt_lines = merge_boxes_into_lines(alt_boxes)
-            alt_mrz = extract_mrz_from_ocr_lines(alt_lines)
-            if self._score_mrz(alt_mrz) > self._score_mrz(best_mrz):
-                best_mrz = alt_mrz
+            fastmrz_result = self._detect_mrz_with_fastmrz(variants)
+            if self._score_mrz(fastmrz_result) > self._score_mrz(best_mrz):
+                best_mrz = fastmrz_result
+
+        if best_mrz is None or not best_mrz.checksums_valid:
+            full_boxes = self._ocr_engine.recognize(variants["enhanced"])
+            if not full_boxes:
+                full_boxes = self._ocr_engine.recognize(variants["deskewed"])
+            full_lines = merge_boxes_into_lines(full_boxes)
+            if full_lines:
+                ocr_lines = full_lines
+            full_mrz = extract_mrz_from_ocr_lines(full_lines)
+            if self._score_mrz(full_mrz) > self._score_mrz(best_mrz):
+                best_mrz = full_mrz
+
+            if best_mrz is None or not best_mrz.checksums_valid:
+                alt_boxes = self._ocr_engine.recognize(variants["oriented"])
+                alt_lines = merge_boxes_into_lines(alt_boxes)
+                alt_mrz = extract_mrz_from_ocr_lines(alt_lines)
+                if self._score_mrz(alt_mrz) > self._score_mrz(best_mrz):
+                    best_mrz = alt_mrz
+                    if alt_lines:
+                        ocr_lines = alt_lines
 
         # 3. Extract visual hints and determine document type
         visual_hints = extract_visual_hints(ocr_lines)

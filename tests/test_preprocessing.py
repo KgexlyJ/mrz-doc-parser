@@ -6,6 +6,8 @@ import cv2
 import numpy as np
 
 from src.preprocessing import (
+    DEFAULT_MRZ_BOTTOM_FRACTION,
+    crop_mrz_zone,
     detect_and_crop_document,
     enhance_contrast,
     load_image,
@@ -76,5 +78,27 @@ def test_detect_and_crop_document_and_pipeline(tmp_path: Path) -> None:
     save_image(canvas, img_path)
 
     variants = preprocess_pipeline(img_path, save_debug_dir=debug_dir)
-    assert {"oriented", "deskewed", "enhanced"}.issubset(variants.keys())
+    assert {"oriented", "deskewed", "enhanced", "mrz_crop"}.issubset(variants.keys())
     assert (debug_dir / "card_enhanced.png").exists()
+    assert (debug_dir / "card_mrz_crop.png").exists()
+
+
+def test_crop_mrz_zone() -> None:
+    img = np.zeros((1000, 1400, 3), dtype=np.uint8)
+    # Mark upper zone and bottom zone with distinct pixel values
+    img[:600, :] = 50
+    img[600:, :] = 200
+
+    cropped = crop_mrz_zone(img)
+    assert cropped.shape == (int(round(1000 * DEFAULT_MRZ_BOTTOM_FRACTION)), 1400, 3)
+    assert np.all(cropped == 200)
+
+    third = crop_mrz_zone(img, bottom_fraction=1.0 / 3.0)
+    assert third.shape[0] < 350
+    assert third.shape[1] == 1400
+
+    try:
+        crop_mrz_zone(img, bottom_fraction=0.0)
+        raise AssertionError("Expected ValueError for bottom_fraction=0.0")
+    except ValueError:
+        pass

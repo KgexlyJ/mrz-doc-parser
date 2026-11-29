@@ -183,3 +183,98 @@ def test_end_to_end_synthetic_eu_id_card_pipeline(tmp_path: Path) -> None:
     assert result.fields.mrz_raw == "\n".join(mrz_lines)
     assert result.validation.is_valid is True
 
+
+def test_mrz_first_runs_ocr_only_on_bottom_crop(tmp_path: Path) -> None:
+    img_path = tmp_path / "passport_with_watermarks.png"
+    _render_synthetic_passport(img_path)
+
+    # Add noisy watermark-like lines in the upper visual zone
+    img = Image.open(img_path)
+    draw = ImageDraw.Draw(img)
+    draw.text((200, 80), "WATERMARK SPECIMEN 12345", fill=(140, 140, 140))
+    draw.text((200, 340), "SECURITY HOLOGRAM OVERLAY", fill=(140, 140, 140))
+    img.save(img_path)
+
+    pipeline = PassportParsingPipeline()
+    recorded_shapes: list[tuple[int, int]] = []
+    original_recognize = pipeline._ocr_engine.recognize
+
+    def spy_recognize(image):
+        recorded_shapes.append(image.shape[:2])
+        return original_recognize(image)
+
+    fastmrz_spy = MagicMock(side_effect=AssertionError("FastMRZ should not run when MRZ-First succeeds"))
+    with (
+        patch.object(pipeline._ocr_engine, "recognize", side_effect=spy_recognize),
+        patch.object(pipeline, "_detect_mrz_with_fastmrz", fastmrz_spy),
+    ):
+        result = pipeline.parse_image(img_path, use_llm=False)
+
+    assert result.mrz is not None
+    assert result.mrz.checksums_valid is True
+    assert result.fields.surname == "IVANOV"
+    assert len(recorded_shapes) == 1
+    # Full preprocessed image height is ~820 (or scaled up to 900w -> 615h); crop is ~40% of height
+    crop_h, crop_w = recorded_shapes[0]
+    assert crop_h < crop_w * 0.40
+    assert "WATERMARK SPECIMEN" not in "\n".join(result.ocr_text_lines)
+
+
+def test_mrz_first_falls_back_to_full_page_when_mrz_not_in_bottom_crop(tmp_path: Path) -> None:
+    img_path = tmp_path / "top_mrz_passport.png"
+    img = Image.new("RGB", (1200, 820), color=(248, 248, 245))
+    draw = ImageDraw.Draw(img)
+
+    try:
+        font_mrz = ImageFont.truetype("consola.ttf", 30)
+    except OSError:
+        font_mrz = ImageFont.load_default()
+
+    doc_num = "751234567"
+    dob = "900515"
+    exp = "300515"
+    doc_chk = compute_check_digit(doc_num)
+    dob_chk = compute_check_digit(dob)
+    exp_chk = compute_check_digit(exp)
+    opt = "<" * 14
+    comp_chk = compute_check_digit(doc_num + doc_chk + dob + dob_chk + exp + exp_chk + opt + "<")
+    l1 = "P<RUSPETROV<<IVAN" + "<" * (44 - len("P<RUSPETROV<<IVAN"))
+    l2 = f"{doc_num}{doc_chk}RUS{dob}{dob_chk}M{exp}{exp_chk}{opt}<{comp_chk}"
+
+    # Place MRZ in the upper half so Stage 1 bottom crop misses it and Stage 2 fallback is exercised
+    draw.text((40, 120), l1, fill=(0, 0, 0), font=font_mrz)
+    draw.text((40, 180), l2, fill=(0, 0, 0), font=font_mrz)
+    img.save(img_path)
+
+    pipeline = PassportParsingPipeline()
+    recorded_shapes: list[tuple[int, int]] = []
+    original_recognize = pipeline._ocr_engine.recognize
+
+    def spy_recognize(image):
+        recorded_shapes.append(image.shape[:2])
+        return original_recognize(image)
+
+    # First verify Stage 2 FastMRZ fallback recovers MRZ when bottom crop misses it
+    with patch.object(pipeline._ocr_engine, "recognize", side_effect=spy_recognize):
+        result_fastmrz = pipeline.parse_image(img_path, use_llm=False)
+
+    assert result_fastmrz.mrz is not None
+    assert result_fastmrz.mrz.checksums_valid is True
+    assert result_fastmrz.fields.surname == "PETROV"
+    assert len(recorded_shapes) == 2
+    assert all(h < 400 for h, _ in recorded_shapes)
+
+    # Then verify Stage 2 full-page RapidOCR fallback runs if FastMRZ also returns None
+    recorded_shapes.clear()
+    with (
+        patch.object(pipeline._ocr_engine, "recognize", side_effect=spy_recognize),
+        patch.object(pipeline, "_detect_mrz_with_fastmrz", return_value=None),
+    ):
+        result_full = pipeline.parse_image(img_path, use_llm=False)
+
+    assert result_full.mrz is not None
+    assert result_full.mrz.checksums_valid is True
+    assert result_full.fields.surname == "PETROV"
+    # Stage 1 ran on cropped bottom strips, then Stage 2 ran on full image (height == 820)
+    assert any(h >= 800 for h, _ in recorded_shapes)
+
