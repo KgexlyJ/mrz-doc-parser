@@ -7,9 +7,13 @@ import numpy as np
 
 from src.preprocessing import (
     DEFAULT_MRZ_BOTTOM_FRACTION,
+    binarize_adaptive,
+    binarize_otsu,
+    build_multipass_variants,
     crop_mrz_zone,
     detect_and_crop_document,
     enhance_contrast,
+    enhance_sharpness,
     load_image,
     preprocess_pipeline,
     resize_for_ocr,
@@ -102,3 +106,35 @@ def test_crop_mrz_zone() -> None:
         raise AssertionError("Expected ValueError for bottom_fraction=0.0")
     except ValueError:
         pass
+
+
+def test_enhance_sharpness_and_binarization_variants() -> None:
+    # Low-contrast synthetic image (background=185, text=150)
+    low_contrast = np.full((180, 420, 3), 185, dtype=np.uint8)
+    cv2.putText(low_contrast, "P<RUS", (30, 110), cv2.FONT_HERSHEY_SIMPLEX, 2.0, (150, 150, 150), 4)
+
+    sharpened = enhance_sharpness(low_contrast)
+    assert sharpened.shape == low_contrast.shape
+    assert sharpened.dtype == np.uint8
+
+    otsu = binarize_otsu(low_contrast)
+    assert otsu.shape == low_contrast.shape
+    assert set(np.unique(otsu)).issubset({0, 255})
+    assert np.any(otsu == 0) and np.any(otsu == 255)
+
+    # Uneven lighting gradient with dark text on both bright and shadowed halves
+    gradient_bg = np.tile(np.linspace(235, 85, 420, dtype=np.uint8), (180, 1))
+    uneven = np.stack([gradient_bg, gradient_bg, gradient_bg], axis=-1)
+    cv2.putText(uneven, "LEFT", (25, 110), cv2.FONT_HERSHEY_SIMPLEX, 1.4, (170, 170, 170), 4)
+    cv2.putText(uneven, "RIGHT", (230, 110), cv2.FONT_HERSHEY_SIMPLEX, 1.4, (35, 35, 35), 4)
+
+    adaptive = binarize_adaptive(uneven, block_size=31, c_offset=8)
+    assert adaptive.shape == uneven.shape
+    assert set(np.unique(adaptive)).issubset({0, 255})
+    assert np.any(adaptive[:, :180] == 0)
+    assert np.any(adaptive[:, 220:] == 0)
+
+    variants = build_multipass_variants(uneven)
+    assert set(variants.keys()) == {"sharpened", "otsu", "adaptive"}
+    for variant in variants.values():
+        assert variant.shape == uneven.shape

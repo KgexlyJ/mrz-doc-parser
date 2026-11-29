@@ -306,3 +306,129 @@ def test_pipeline_ocr_b_twin_correction_without_llm(tmp_path: Path) -> None:
     assert result.fields.date_of_birth == "1990-05-15"
     assert any("OCR-B twin correction" in c for c in result.validation.corrections)
 
+
+def test_multipass_fallback_recovers_checksums_without_llm(tmp_path: Path) -> None:
+    from src.ocr import OCRBox
+
+    img_path = tmp_path / "degraded_passport.png"
+    l1, l2 = _render_synthetic_passport(img_path)
+
+    # Corrupt multiple non-twin characters so Pass 1 + twin correction cannot pass checksums
+    broken_l2 = "999999999" + l2[9:13] + "000000" + l2[19:]
+    bad_boxes = [
+        OCRBox(text=l1, confidence=0.70, bbox=[[10, 10], [500, 10], [500, 40], [10, 40]]),
+        OCRBox(text=broken_l2, confidence=0.65, bbox=[[10, 60], [500, 60], [500, 90], [10, 90]]),
+    ]
+    clean_boxes = [
+        OCRBox(text=l1, confidence=0.99, bbox=[[10, 10], [500, 10], [500, 40], [10, 40]]),
+        OCRBox(text=l2, confidence=0.98, bbox=[[10, 60], [500, 60], [500, 90], [10, 90]]),
+    ]
+
+    call_count = 0
+    recorded_shapes: list[tuple[int, int]] = []
+
+    def staged_recognize(image):
+        nonlocal call_count
+        call_count += 1
+        recorded_shapes.append(image.shape[:2])
+        # Calls 1-2: Stage 1 MRZ-First (mrz_crop, deskewed crop) fail checksums
+        # Call 3: mrz_multipass sharpened still fails checksums
+        # Call 4: mrz_multipass otsu recovers valid MRZ
+        if call_count <= 3:
+            return bad_boxes
+        return clean_boxes
+
+    debug_dir = tmp_path / "debug_multipass"
+    pipeline = PassportParsingPipeline()
+    with (
+        patch.object(pipeline._ocr_engine, "recognize", side_effect=staged_recognize),
+        patch.object(pipeline, "_detect_mrz_with_fastmrz", return_value=None),
+        patch("src.pipeline.validate_with_local_llm", side_effect=AssertionError("LLM must not be called")),
+    ):
+        result = pipeline.parse_image(img_path, use_llm=False, save_debug_dir=debug_dir)
+
+    assert call_count == 4
+    # All 4 calls ran on cropped bottom MRZ zone, avoiding expensive full-page OCR
+    assert all(h < w * 0.45 for h, w in recorded_shapes)
+    assert result.mrz is not None
+    assert result.mrz.checksums_valid is True
+    assert result.fields.full_document_number == "751234567"
+    assert result.validation.is_valid is True
+    assert result.validation.used_llm is False
+    assert any("Multi-pass deterministic fallback (mrz_multipass_otsu)" in c for c in result.validation.corrections)
+    assert (debug_dir / "degraded_passport_mrz_multipass_sharpened.png").exists()
+    assert (debug_dir / "degraded_passport_mrz_multipass_otsu.png").exists()
+
+
+def test_multipass_fallback_real_ocr_on_shadowed_low_contrast_mrz(tmp_path: Path) -> None:
+    import cv2
+    import numpy as np
+
+    img_path = tmp_path / "shadowed_low_contrast.png"
+    l1, l2 = _render_synthetic_passport(img_path)
+
+    # Apply severe uneven shadow + low contrast + slight blur to the MRZ region
+    img = cv2.imread(str(img_path))
+    assert img is not None
+    h, w = img.shape[:2]
+    gradient = np.tile(np.linspace(0.95, 0.35, w, dtype=np.float32), (h, 1))
+    for ch in range(3):
+        img[:, :, ch] = np.clip(img[:, :, ch].astype(np.float32) * gradient + 20.0, 0, 255).astype(np.uint8)
+    img[int(h * 0.6) :, :] = cv2.GaussianBlur(img[int(h * 0.6) :, :], (3, 3), 0.8)
+    cv2.imwrite(str(img_path), img)
+
+    pipeline = PassportParsingPipeline()
+    result = pipeline.parse_image(img_path, use_llm=False)
+
+    assert result.mrz is not None
+    assert result.mrz.checksums_valid is True
+    assert result.mrz.raw_lines == [l1, l2]
+    assert result.fields.surname == "IVANOV"
+    assert result.fields.full_document_number == "751234567"
+    assert result.validation.is_valid is True
+    assert result.validation.used_llm is False
+
+
+def test_full_page_multipass_fallback_recovers_checksums(tmp_path: Path) -> None:
+    from src.ocr import OCRBox
+
+    img_path = tmp_path / "full_multipass_passport.png"
+    l1, l2 = _render_synthetic_passport(img_path)
+
+    broken_l2 = "999999999" + l2[9:13] + "000000" + l2[19:]
+    bad_boxes = [
+        OCRBox(text=l1, confidence=0.60, bbox=[[10, 10], [500, 10], [500, 40], [10, 40]]),
+        OCRBox(text=broken_l2, confidence=0.60, bbox=[[10, 60], [500, 60], [500, 90], [10, 90]]),
+    ]
+    clean_boxes = [
+        OCRBox(text=l1, confidence=0.99, bbox=[[10, 10], [500, 10], [500, 40], [10, 40]]),
+        OCRBox(text=l2, confidence=0.98, bbox=[[10, 60], [500, 60], [500, 90], [10, 90]]),
+    ]
+
+    call_count = 0
+
+    def staged_recognize(_image):
+        nonlocal call_count
+        call_count += 1
+        # Calls 1-2: Stage 1 (mrz_crop, deskewed crop)
+        # Calls 3-5: Stage 2b (mrz_multipass sharpened, otsu, adaptive)
+        # Calls 6-7: Stage 2c full-page (enhanced, oriented)
+        # Call 8: Stage 2c full_multipass sharpened
+        # Call 9: Stage 2c full_multipass otsu -> succeeds!
+        if call_count <= 8:
+            return bad_boxes
+        return clean_boxes
+
+    pipeline = PassportParsingPipeline()
+    with (
+        patch.object(pipeline._ocr_engine, "recognize", side_effect=staged_recognize),
+        patch.object(pipeline, "_detect_mrz_with_fastmrz", return_value=None),
+    ):
+        result = pipeline.parse_image(img_path, use_llm=False)
+
+    assert call_count == 9
+    assert result.mrz is not None
+    assert result.mrz.checksums_valid is True
+    assert result.validation.is_valid is True
+    assert any("Multi-pass deterministic fallback (full_multipass_otsu)" in c for c in result.validation.corrections)
+

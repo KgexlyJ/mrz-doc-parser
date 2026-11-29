@@ -12,7 +12,12 @@ from src.local_llm import (
 )
 from src.mrz_parser import extract_mrz_from_ocr_lines, parse_mrz_lines
 from src.ocr import LocalOCREngine, extract_visual_hints, merge_boxes_into_lines
-from src.preprocessing import crop_mrz_zone, preprocess_pipeline
+from src.preprocessing import (
+    build_multipass_variants,
+    crop_mrz_zone,
+    preprocess_pipeline,
+    save_image,
+)
 from src.schemas import DocumentType, MRZData, PassportParseResult
 
 
@@ -115,6 +120,46 @@ class PassportParsingPipeline:
 
         return best_mrz, best_lines
 
+    def _run_multipass_fallback(
+        self,
+        base_image: np.ndarray,
+        prefix: str,
+        best_mrz: Optional[MRZData],
+        best_lines: list[str],
+        save_debug_dir: Optional[str | Path] = None,
+        debug_stem: Optional[str] = None,
+    ) -> tuple[Optional[MRZData], list[str]]:
+        """Deterministic Pass 2: sharpen + Otsu / adaptive binarization when checksums fail."""
+        best_score = self._score_mrz(best_mrz)
+        fallback_variants = build_multipass_variants(base_image)
+
+        for variant_name, variant_img in fallback_variants.items():
+            if save_debug_dir is not None and debug_stem is not None:
+                save_image(
+                    variant_img,
+                    Path(save_debug_dir) / f"{debug_stem}_{prefix}_{variant_name}.png",
+                )
+
+            boxes = self._ocr_engine.recognize(variant_img)
+            if not boxes:
+                continue
+            lines = merge_boxes_into_lines(boxes)
+            parsed = extract_mrz_from_ocr_lines(lines)
+            score = self._score_mrz(parsed)
+            if score > best_score:
+                best_score = score
+                best_mrz = parsed
+                if lines:
+                    best_lines = lines
+                if parsed is not None and parsed.checksums_valid:
+                    parsed.corrections.append(
+                        f"Multi-pass deterministic fallback ({prefix}_{variant_name}): "
+                        "recovered valid MRZ checksums"
+                    )
+                    return parsed, best_lines
+
+        return best_mrz, best_lines
+
     def parse_image(
         self,
         image_path: str | Path,
@@ -130,12 +175,26 @@ class PassportParsingPipeline:
         # Stage 1 (MRZ-First): Run RapidOCR ONLY on the cropped bottom MRZ zone
         best_mrz, ocr_lines = self._detect_mrz_first(variants)
 
-        # Stage 2 (Fallback): Only run FastMRZ and full-page OCR if MRZ-First did not validate
+        # Stage 2a (Fallback - FastMRZ): Only run FastMRZ if MRZ-First did not validate
         if best_mrz is None or not best_mrz.checksums_valid:
             fastmrz_result = self._detect_mrz_with_fastmrz(variants)
             if self._score_mrz(fastmrz_result) > self._score_mrz(best_mrz):
                 best_mrz = fastmrz_result
 
+        # Stage 2b (Deterministic Multi-pass Fallback - MRZ zone):
+        # Sharpening + Otsu / Adaptive Thresholding on the MRZ crop before full-page OCR or LLM
+        if best_mrz is None or not best_mrz.checksums_valid:
+            mrz_base = crop_mrz_zone(variants["deskewed"])
+            best_mrz, ocr_lines = self._run_multipass_fallback(
+                base_image=mrz_base,
+                prefix="mrz_multipass",
+                best_mrz=best_mrz,
+                best_lines=ocr_lines,
+                save_debug_dir=save_debug_dir,
+                debug_stem=path.stem,
+            )
+
+        # Stage 2c (Full-page Fallback): Run full-page OCR and full-page multi-pass if still invalid
         if best_mrz is None or not best_mrz.checksums_valid:
             full_boxes = self._ocr_engine.recognize(variants["enhanced"])
             if not full_boxes:
@@ -155,6 +214,16 @@ class PassportParsingPipeline:
                     best_mrz = alt_mrz
                     if alt_lines:
                         ocr_lines = alt_lines
+
+            if best_mrz is None or not best_mrz.checksums_valid:
+                best_mrz, ocr_lines = self._run_multipass_fallback(
+                    base_image=variants["deskewed"],
+                    prefix="full_multipass",
+                    best_mrz=best_mrz,
+                    best_lines=ocr_lines,
+                    save_debug_dir=save_debug_dir,
+                    debug_stem=path.stem,
+                )
 
         # 3. Extract visual hints and determine document type
         visual_hints = extract_visual_hints(ocr_lines)
