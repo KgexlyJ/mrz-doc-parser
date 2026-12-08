@@ -121,6 +121,52 @@ def _select_dominant_format_group(
     return max(grouped.items(), key=_group_rank)
 
 
+def _accumulate_char_stats(
+    aligned_items: list[tuple[MRZFrameCandidate, list[str], Optional[MRZData]]],
+    row_idx: int,
+    col_idx: int,
+) -> dict[str, _CharVoteStats]:
+    stats_by_char: dict[str, _CharVoteStats] = {}
+    for cand, aligned_lines, parsed in aligned_items:
+        ch = aligned_lines[row_idx][col_idx]
+        is_valid = cand.checksums_valid or (parsed is not None and parsed.checksums_valid)
+        chk_score = cand.checksum_score if cand.checksum_score >= 0 else max(0, score_mrz(parsed))
+        focus = max(0.0, cand.focus_score)
+
+        entry = stats_by_char.get(ch)
+        if entry is None:
+            stats_by_char[ch] = _CharVoteStats(
+                count=1,
+                valid_count=1 if is_valid else 0,
+                checksum_score_sum=chk_score,
+                focus_sum=focus,
+                best_focus=focus,
+                min_frame_index=cand.frame_index,
+            )
+        else:
+            entry.count += 1
+            entry.valid_count += 1 if is_valid else 0
+            entry.checksum_score_sum += chk_score
+            entry.focus_sum += focus
+            entry.best_focus = max(entry.best_focus, focus)
+            entry.min_frame_index = min(entry.min_frame_index, cand.frame_index)
+    return stats_by_char
+
+
+def _select_winning_char(stats_by_char: dict[str, _CharVoteStats]) -> str:
+    return max(
+        stats_by_char.items(),
+        key=lambda item: (
+            item[1].count,
+            item[1].valid_count,
+            item[1].checksum_score_sum,
+            item[1].focus_sum,
+            item[1].best_focus,
+            -item[1].min_frame_index,
+        ),
+    )[0]
+
+
 def _vote_character_matrix(
     aligned_items: list[tuple[MRZFrameCandidate, list[str], Optional[MRZData]]],
     num_lines: int,
@@ -133,46 +179,10 @@ def _vote_character_matrix(
     for row_idx in range(num_lines):
         voted_chars: list[str] = []
         for col_idx in range(target_len):
-            stats_by_char: dict[str, _CharVoteStats] = {}
-            for cand, aligned_lines, parsed in aligned_items:
-                ch = aligned_lines[row_idx][col_idx]
-                is_valid = cand.checksums_valid or (parsed is not None and parsed.checksums_valid)
-                chk_score = cand.checksum_score if cand.checksum_score >= 0 else max(0, score_mrz(parsed))
-                focus = max(0.0, cand.focus_score)
-
-                entry = stats_by_char.get(ch)
-                if entry is None:
-                    stats_by_char[ch] = _CharVoteStats(
-                        count=1,
-                        valid_count=1 if is_valid else 0,
-                        checksum_score_sum=chk_score,
-                        focus_sum=focus,
-                        best_focus=focus,
-                        min_frame_index=cand.frame_index,
-                    )
-                else:
-                    entry.count += 1
-                    entry.valid_count += 1 if is_valid else 0
-                    entry.checksum_score_sum += chk_score
-                    entry.focus_sum += focus
-                    entry.best_focus = max(entry.best_focus, focus)
-                    entry.min_frame_index = min(entry.min_frame_index, cand.frame_index)
-
-            if len(stats_by_char) > 1:
+            stats = _accumulate_char_stats(aligned_items, row_idx, col_idx)
+            if len(stats) > 1:
                 disagreements += 1
-
-            winner = max(
-                stats_by_char.items(),
-                key=lambda item: (
-                    item[1].count,
-                    item[1].valid_count,
-                    item[1].checksum_score_sum,
-                    item[1].focus_sum,
-                    item[1].best_focus,
-                    -item[1].min_frame_index,
-                ),
-            )[0]
-            voted_chars.append(winner)
+            voted_chars.append(_select_winning_char(stats))
         consensus_lines.append("".join(voted_chars))
 
     return consensus_lines, disagreements
@@ -196,17 +206,10 @@ def build_candidate_from_mrz(
     )
 
 
-def resolve_mrz_consensus(candidates: list[MRZFrameCandidate]) -> MRZConsensusResult:
-    """Resolve final MRZ across multiple sharp frames using character-level majority voting."""
-    if not candidates:
-        return MRZConsensusResult(mrz=None)
-
-    fmt, group = _select_dominant_format_group(candidates)
-    if not group or fmt not in _FORMAT_TARGET_LENGTHS:
-        return MRZConsensusResult(mrz=None)
-
-    target_len = _FORMAT_TARGET_LENGTHS[fmt]
-
+def _align_group_candidates(
+    group: list[tuple[MRZFrameCandidate, list[str], Optional[MRZData]]],
+    target_len: int,
+) -> tuple[list[tuple[MRZFrameCandidate, list[str], Optional[MRZData]]], int]:
     def _anchor_rank(
         item: tuple[MRZFrameCandidate, list[str], Optional[MRZData]],
     ) -> tuple[int, int, int, float, int]:
@@ -226,24 +229,39 @@ def resolve_mrz_consensus(candidates: list[MRZFrameCandidate]) -> MRZConsensusRe
             for idx, line in enumerate(raw_lines)
         ]
         aligned_items.append((cand, aligned_lines, parsed))
+    return aligned_items, len(anchor_lines)
 
-    consensus_lines, disagreements = _vote_character_matrix(
-        aligned_items=aligned_items,
-        num_lines=len(anchor_lines),
-        target_len=target_len,
-    )
-    consensus_mrz = parse_mrz_lines(consensus_lines)
 
-    best_individual: Optional[MRZData] = None
-    best_individual_score = -1
+def _find_best_individual(
+    group: list[tuple[MRZFrameCandidate, list[str], Optional[MRZData]]],
+) -> Optional[MRZData]:
+    best_candidate: Optional[MRZData] = None
+    best_score = -1
     for _, _, parsed in group:
         if parsed is None:
             continue
         cand_score = score_mrz(parsed)
-        if cand_score > best_individual_score:
-            best_individual_score = cand_score
-            best_individual = parsed
+        if cand_score > best_score:
+            best_score = cand_score
+            best_candidate = parsed
+    return best_candidate
 
+
+def resolve_mrz_consensus(candidates: list[MRZFrameCandidate]) -> MRZConsensusResult:
+    """Resolve final MRZ across multiple sharp frames using character-level majority voting."""
+    if not candidates:
+        return MRZConsensusResult(mrz=None)
+
+    fmt, group = _select_dominant_format_group(candidates)
+    if not group or fmt not in _FORMAT_TARGET_LENGTHS:
+        return MRZConsensusResult(mrz=None)
+
+    target_len = _FORMAT_TARGET_LENGTHS[fmt]
+    aligned_items, num_lines = _align_group_candidates(group, target_len)
+    consensus_lines, disagreements = _vote_character_matrix(aligned_items, num_lines, target_len)
+    consensus_mrz = parse_mrz_lines(consensus_lines)
+
+    best_individual = _find_best_individual(group)
     if best_individual is not None and score_mrz(best_individual) > score_mrz(consensus_mrz):
         fallback_mrz = best_individual.model_copy(deep=True)
         fallback_mrz.corrections.append(

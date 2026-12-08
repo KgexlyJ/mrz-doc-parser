@@ -64,49 +64,43 @@ def _resolve_extended_td1_doc_number(
     return new_doc, new_opt1, corrected_ext.replace("<", ""), True
 
 
-def parse_td1(lines: list[str]) -> MRZData:
-    """Parse 3-line (30-char) ICAO 9303 TD1 identity card MRZ."""
-    l1 = fit_line_length(lines[0], 30)
-    l2 = fit_line_length(lines[1], 30)
-    l3 = fit_line_length(lines[2], 30)
-    corrections: list[str] = []
+def _build_td1_composite(
+    doc_val: str,
+    doc_chk: str,
+    opt1_val: str,
+    raw_dob: str,
+    dob_check: str,
+    raw_exp: str,
+    exp_check: str,
+    opt2_val: str,
+) -> str:
+    return (
+        doc_val
+        + normalize_digits(doc_chk)
+        + opt1_val
+        + raw_dob
+        + normalize_digits(dob_check)
+        + raw_exp
+        + normalize_digits(exp_check)
+        + opt2_val
+    )
 
-    doc_code = normalize_alpha(l1[0:2]).replace("<", "") or None
-    issuing_country = normalize_alpha(l1[2:5]).replace("<", "") or None
-    raw_doc_num, doc_num_check, optional_1 = l1[5:14], l1[14], l1[15:30]
 
-    raw_dob_orig = l2[0:6]
-    raw_dob = normalize_digits(raw_dob_orig)
-    dob_check, sex_raw = l2[6], l2[7]
-    sex = sex_raw if sex_raw in {"M", "F"} else None
-    raw_exp_orig = l2[8:14]
-    raw_exp = normalize_digits(raw_exp_orig)
-    exp_check = l2[14]
-    nationality = normalize_alpha(l2[15:18]).replace("<", "") or None
-    optional_2, composite_check = l2[18:29], l2[29]
-
-    dob_valid = verify_check_digit(raw_dob, dob_check)
-    if dob_valid and raw_dob != raw_dob_orig:
-        corrections.append(f"OCR-B twin correction in date_of_birth: '{raw_dob_orig}' -> '{raw_dob}'")
-
-    exp_valid = verify_check_digit(raw_exp, exp_check)
-    if exp_valid and raw_exp != raw_exp_orig:
-        corrections.append(f"OCR-B twin correction in expiry_date: '{raw_exp_orig}' -> '{raw_exp}'")
-
-    def _build_composite(doc_val: str, opt1_val: str, opt2_val: str, doc_chk: str = doc_num_check) -> str:
-        return (
-            doc_val
-            + normalize_digits(doc_chk)
-            + opt1_val
-            + raw_dob
-            + normalize_digits(dob_check)
-            + raw_exp
-            + normalize_digits(exp_check)
-            + opt2_val
-        )
-
+def _correct_td1_doc_number(
+    raw_doc_num: str,
+    doc_num_check: str,
+    optional_1: str,
+    raw_dob: str,
+    dob_check: str,
+    raw_exp: str,
+    exp_check: str,
+    optional_2: str,
+    composite_check: str,
+    corrections: list[str],
+) -> tuple[str, str, str, bool]:
     doc_number_clean = raw_doc_num.replace("<", "")
     doc_num_valid = verify_check_digit(raw_doc_num, doc_num_check)
+
     if not doc_num_valid and doc_num_check != "<":
         orig_doc = raw_doc_num
         corrected_doc, _, was_fixed = correct_field_with_checksum(
@@ -114,7 +108,10 @@ def parse_td1(lines: list[str]) -> MRZData:
             doc_num_check,
             max_edits=5,
             extra_validator=lambda cand, chk: verify_check_digit(
-                _build_composite(cand, optional_1, optional_2, doc_chk=chk), composite_check
+                _build_td1_composite(
+                    cand, chk, optional_1, raw_dob, dob_check, raw_exp, exp_check, optional_2
+                ),
+                composite_check,
             ),
         )
         if was_fixed:
@@ -136,33 +133,114 @@ def parse_td1(lines: list[str]) -> MRZData:
             corrections,
         )
 
-    composite_valid = verify_check_digit(
-        _build_composite(raw_doc_num, optional_1, optional_2), composite_check
+    return raw_doc_num, optional_1, doc_number_clean, doc_num_valid
+
+
+def _correct_td1_optional_data(
+    raw_doc_num: str,
+    doc_num_check: str,
+    optional_1: str,
+    raw_dob: str,
+    dob_check: str,
+    raw_exp: str,
+    exp_check: str,
+    optional_2: str,
+    composite_check: str,
+    composite_valid: bool,
+    fields_valid: bool,
+    corrections: list[str],
+) -> tuple[str, str, bool]:
+    if composite_valid or not fields_valid:
+        return optional_1, optional_2, composite_valid
+
+    orig_opt2 = optional_2
+    corrected_opt2, was_fixed_2 = correct_against_composite(
+        optional_2,
+        lambda cand: _build_td1_composite(
+            raw_doc_num, doc_num_check, optional_1, raw_dob, dob_check, raw_exp, exp_check, cand
+        ),
+        composite_check,
+        max_edits=4,
     )
-    if not composite_valid and doc_num_valid and dob_valid and exp_valid:
-        orig_opt2 = optional_2
-        corrected_opt2, was_fixed_2 = correct_against_composite(
-            optional_2,
-            lambda cand: _build_composite(raw_doc_num, optional_1, cand),
+    if was_fixed_2:
+        corrections.append(f"OCR-B twin correction in optional_data: '{orig_opt2}' -> '{corrected_opt2}'")
+        return optional_1, corrected_opt2, True
+
+    if doc_num_check != "<":
+        orig_opt1 = optional_1
+        corrected_opt1, was_fixed_1 = correct_against_composite(
+            optional_1,
+            lambda cand: _build_td1_composite(
+                raw_doc_num, doc_num_check, cand, raw_dob, dob_check, raw_exp, exp_check, optional_2
+            ),
             composite_check,
             max_edits=4,
         )
-        if was_fixed_2:
-            optional_2 = corrected_opt2
-            composite_valid = True
-            corrections.append(f"OCR-B twin correction in optional_data: '{orig_opt2}' -> '{optional_2}'")
-        elif doc_num_check != "<":
-            orig_opt1 = optional_1
-            corrected_opt1, was_fixed_1 = correct_against_composite(
-                optional_1,
-                lambda cand: _build_composite(raw_doc_num, cand, optional_2),
-                composite_check,
-                max_edits=4,
-            )
-            if was_fixed_1:
-                optional_1 = corrected_opt1
-                composite_valid = True
-                corrections.append(f"OCR-B twin correction in optional_data: '{orig_opt1}' -> '{optional_1}'")
+        if was_fixed_1:
+            corrections.append(f"OCR-B twin correction in optional_data: '{orig_opt1}' -> '{corrected_opt1}'")
+            return corrected_opt1, optional_2, True
+
+    return optional_1, optional_2, False
+
+
+def parse_td1(lines: list[str]) -> MRZData:
+    """Parse 3-line (30-char) ICAO 9303 TD1 identity card MRZ."""
+    l1 = fit_line_length(lines[0], 30)
+    l2 = fit_line_length(lines[1], 30)
+    l3 = fit_line_length(lines[2], 30)
+    corrections: list[str] = []
+
+    doc_code = normalize_alpha(l1[0:2]).replace("<", "") or None
+    issuing_country = normalize_alpha(l1[2:5]).replace("<", "") or None
+    raw_doc_num, doc_num_check, optional_1 = l1[5:14], l1[14], l1[15:30]
+
+    raw_dob_orig, raw_exp_orig = l2[0:6], l2[8:14]
+    raw_dob, raw_exp = normalize_digits(raw_dob_orig), normalize_digits(raw_exp_orig)
+    dob_check, sex_raw, exp_check = l2[6], l2[7], l2[14]
+    sex = sex_raw if sex_raw in {"M", "F"} else None
+    nationality = normalize_alpha(l2[15:18]).replace("<", "") or None
+    optional_2, composite_check = l2[18:29], l2[29]
+
+    dob_valid = verify_check_digit(raw_dob, dob_check)
+    if dob_valid and raw_dob != raw_dob_orig:
+        corrections.append(f"OCR-B twin correction in date_of_birth: '{raw_dob_orig}' -> '{raw_dob}'")
+
+    exp_valid = verify_check_digit(raw_exp, exp_check)
+    if exp_valid and raw_exp != raw_exp_orig:
+        corrections.append(f"OCR-B twin correction in expiry_date: '{raw_exp_orig}' -> '{raw_exp}'")
+
+    raw_doc_num, optional_1, doc_number_clean, doc_num_valid = _correct_td1_doc_number(
+        raw_doc_num,
+        doc_num_check,
+        optional_1,
+        raw_dob,
+        dob_check,
+        raw_exp,
+        exp_check,
+        optional_2,
+        composite_check,
+        corrections,
+    )
+
+    composite_str = _build_td1_composite(
+        raw_doc_num, doc_num_check, optional_1, raw_dob, dob_check, raw_exp, exp_check, optional_2
+    )
+    composite_valid = verify_check_digit(composite_str, composite_check)
+    fields_valid = doc_num_valid and dob_valid and exp_valid
+    optional_1, optional_2, composite_valid = _correct_td1_optional_data(
+        raw_doc_num,
+        doc_num_check,
+        optional_1,
+        raw_dob,
+        dob_check,
+        raw_exp,
+        exp_check,
+        optional_2,
+        composite_check,
+        composite_valid,
+        fields_valid,
+        corrections,
+    )
 
     l1_corrected = l1[0:5] + raw_doc_num + doc_num_check + optional_1
     l2_corrected = (
@@ -171,12 +249,6 @@ def parse_td1(lines: list[str]) -> MRZData:
     surname, given_names = parse_names(l3)
     optional_combined = (optional_1 + optional_2).replace("<", "") or None
 
-    checksum_details = {
-        "document_number": doc_num_valid,
-        "date_of_birth": dob_valid,
-        "expiry_date": exp_valid,
-        "composite": composite_valid,
-    }
     return MRZData(
         format="TD1",
         raw_lines=[l1_corrected, l2_corrected, l3],
@@ -191,6 +263,11 @@ def parse_td1(lines: list[str]) -> MRZData:
         expiry_date=parse_mrz_date(raw_exp, is_birth_date=False),
         optional_data=optional_combined,
         checksums_valid=doc_num_valid and dob_valid and exp_valid and composite_valid,
-        checksum_details=checksum_details,
+        checksum_details={
+            "document_number": doc_num_valid,
+            "date_of_birth": dob_valid,
+            "expiry_date": exp_valid,
+            "composite": composite_valid,
+        },
         corrections=corrections,
     )

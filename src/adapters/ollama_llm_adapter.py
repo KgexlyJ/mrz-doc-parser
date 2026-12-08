@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Optional
+from typing import Any, Optional
 from urllib.parse import urlparse
 
 import httpx
@@ -40,6 +40,44 @@ def list_local_ollama_models(base_url: str = DEFAULT_OLLAMA_URL, timeout: float 
         return []
 
 
+def _resolve_local_model(safe_url: str, model: Optional[str], base_report: ValidationReport) -> Optional[str]:
+    available_models = list_local_ollama_models(safe_url)
+    if not available_models:
+        base_report.warnings.append(
+            "Local Ollama service has no active models (or is not running). Used deterministic validation."
+        )
+        return None
+
+    if not model or model == "auto":
+        return available_models[0]
+    if model not in available_models:
+        base_report.warnings.append(
+            f"Requested Ollama model '{model}' not found locally. Available: {available_models}. "
+            "Used deterministic validation."
+        )
+        return None
+    return model
+
+
+def _execute_llm_request(
+    safe_url: str, selected_model: str, prompt: str, timeout: float
+) -> Optional[dict[str, Any]]:
+    resp = httpx.post(
+        f"{safe_url}/api/generate",
+        json={
+            "model": selected_model,
+            "prompt": prompt,
+            "format": "json",
+            "stream": False,
+            "options": {"temperature": 0.0},
+        },
+        timeout=timeout,
+    )
+    resp.raise_for_status()
+    raw_response = resp.json().get("response", "")
+    return extract_json_block(raw_response)
+
+
 def validate_with_local_llm(
     document_type: DocumentType,
     mrz: Optional[MRZData],
@@ -58,21 +96,8 @@ def validate_with_local_llm(
     )
 
     safe_url = validate_local_url(ollama_url)
-    available_models = list_local_ollama_models(safe_url)
-    if not available_models:
-        base_report.warnings.append(
-            "Local Ollama service has no active models (or is not running). Used deterministic validation."
-        )
-        return base_fields, base_report
-
-    selected_model = model
-    if not selected_model or selected_model == "auto":
-        selected_model = available_models[0]
-    elif selected_model not in available_models:
-        base_report.warnings.append(
-            f"Requested Ollama model '{selected_model}' not found locally. Available: {available_models}. "
-            "Used deterministic validation."
-        )
+    selected_model = _resolve_local_model(safe_url, model, base_report)
+    if not selected_model:
         return base_fields, base_report
 
     prompt = build_validation_prompt(
@@ -83,20 +108,7 @@ def validate_with_local_llm(
     )
 
     try:
-        resp = httpx.post(
-            f"{safe_url}/api/generate",
-            json={
-                "model": selected_model,
-                "prompt": prompt,
-                "format": "json",
-                "stream": False,
-                "options": {"temperature": 0.0},
-            },
-            timeout=timeout,
-        )
-        resp.raise_for_status()
-        raw_response = resp.json().get("response", "")
-        llm_data = extract_json_block(raw_response)
+        llm_data = _execute_llm_request(safe_url, selected_model, prompt, timeout=timeout)
         if not llm_data:
             base_report.warnings.append("Local LLM returned non-JSON output; kept deterministic fields.")
             return base_fields, base_report

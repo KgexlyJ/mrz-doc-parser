@@ -1,0 +1,32 @@
+# Context discipline ignore rules for Cline agent (.clinerules/rules.md)
+
+# Git and virtualenv
+.git/
+.venv/
+venv/
+env/
+
+# Data and sensitive samples (PII)
+data/
+notes/
+outputs/
+debug_output/
+
+# Cache directories
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+.import_linter_cache/
+
+# Databases and raw binaries
+*.db
+*.sqlite
+*.sqlite3
+*.jpg
+*.jpeg
+*.png
+*.bmp
+*.tif
+*.tiff
+*.webp
+*.pdf

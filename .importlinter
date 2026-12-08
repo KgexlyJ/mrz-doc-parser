@@ -6,6 +6,7 @@ include_external_packages = True
 name = Three-Tier Boundary Layers (Application -> Adapters -> Ports -> Domain)
 type = layers
 layers =
+    src.cli
     src.application
     src.adapters
     src.ports
@@ -32,3 +33,4 @@ source_modules =
     src.application
 forbidden_modules =
     src.adapters
+    src.cli

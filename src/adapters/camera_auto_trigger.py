@@ -184,13 +184,7 @@ class FrameStabilityDetector:
         self._best_focus = -1.0
         self._sharp_buffer.clear()
 
-    def evaluate(self, frame: np.ndarray) -> AutoTriggerStatus:
-        """Evaluate a raw BGR frame and return updated stability and trigger status."""
-        now = self._clock()
-        if self._started_at is None:
-            self._started_at = now
-        self._frames_seen += 1
-
+    def _compute_metrics(self, frame: np.ndarray) -> tuple[float, float, bool, bool]:
         roi = extract_guide_roi(frame)
         gray_roi = _downscale_for_metrics(_to_grayscale(roi))
         focus_score = compute_laplacian_focus(gray_roi)
@@ -204,17 +198,11 @@ class FrameStabilityDetector:
 
         is_motion_stable = math.isfinite(motion_score) and motion_score <= self.motion_threshold
         is_focused = focus_score >= self.focus_threshold
+        return motion_score, focus_score, is_motion_stable, is_focused
 
-        if self.require_document_presence:
-            doc_presence = validate_document_presence(
-                frame,
-                min_area_ratio=self.min_document_area_ratio,
-                max_area_ratio=self.max_document_area_ratio,
-                min_aspect_ratio=self.min_document_aspect_ratio,
-                max_aspect_ratio=self.max_document_aspect_ratio,
-            )
-        else:
-            doc_presence = DocumentPresenceResult(
+    def _check_presence(self, frame: np.ndarray) -> DocumentPresenceResult:
+        if not self.require_document_presence:
+            return DocumentPresenceResult(
                 is_present=True,
                 area_ratio=1.0,
                 aspect_ratio=None,
@@ -223,51 +211,63 @@ class FrameStabilityDetector:
                 contour_points=None,
                 rejection_reason=None,
             )
+        return validate_document_presence(
+            frame,
+            min_area_ratio=self.min_document_area_ratio,
+            max_area_ratio=self.max_document_area_ratio,
+            min_aspect_ratio=self.min_document_aspect_ratio,
+            max_aspect_ratio=self.max_document_aspect_ratio,
+        )
+
+    def _track_stability(
+        self,
+        frame: np.ndarray,
+        focus_score: float,
+        is_candidate: bool,
+        now: float,
+    ) -> tuple[int, bool]:
+        if not is_candidate:
+            self._reset_stability_window()
+            return 0, False
+
+        if self._stable_since is None:
+            self._stable_since = now
+            self._best_frame = frame
+            self._best_focus = focus_score
+        elif focus_score >= self._best_focus:
+            self._best_frame = frame
+            self._best_focus = focus_score
+
+        self._sharp_buffer.append(
+            BufferedSharpFrame(
+                frame=frame,
+                focus_score=focus_score,
+                frame_index=self._frames_seen,
+            )
+        )
+        stable_elapsed_ms = max(0, int(round((now - self._stable_since) * 1000.0)))
+        triggered = stable_elapsed_ms >= self.stability_window_ms
+        return stable_elapsed_ms, triggered
+
+    def evaluate(self, frame: np.ndarray) -> AutoTriggerStatus:
+        """Evaluate a raw BGR frame and return updated stability and trigger status."""
+        now = self._clock()
+        if self._started_at is None:
+            self._started_at = now
+        self._frames_seen += 1
+
+        motion_score, focus_score, is_motion_stable, is_focused = self._compute_metrics(frame)
+        doc_presence = self._check_presence(frame)
 
         startup_elapsed_ms = (now - self._started_at) * 1000.0
         is_warming_up = self._frames_seen <= self.warmup_frames or startup_elapsed_ms < self.startup_delay_ms
 
         if is_warming_up:
             self._reset_stability_window()
-            return AutoTriggerStatus(
-                motion_score=motion_score,
-                focus_score=focus_score,
-                is_motion_stable=is_motion_stable,
-                is_focused=is_focused,
-                stable_elapsed_ms=0,
-                stability_window_ms=self.stability_window_ms,
-                triggered=False,
-                is_warming_up=True,
-                is_document_present=doc_presence.is_present,
-                document_area_ratio=doc_presence.area_ratio,
-                document_aspect_ratio=doc_presence.aspect_ratio,
-                document_format_hint=doc_presence.document_format_hint,
-                document_rejection_reason=doc_presence.rejection_reason,
-                document_contour_points=doc_presence.contour_points,
-            )
-
-        if is_motion_stable and is_focused and doc_presence.is_present:
-            if self._stable_since is None:
-                self._stable_since = now
-                self._best_frame = frame
-                self._best_focus = focus_score
-            elif focus_score >= self._best_focus:
-                self._best_frame = frame
-                self._best_focus = focus_score
-
-            self._sharp_buffer.append(
-                BufferedSharpFrame(
-                    frame=frame,
-                    focus_score=focus_score,
-                    frame_index=self._frames_seen,
-                )
-            )
-            stable_elapsed_ms = max(0, int(round((now - self._stable_since) * 1000.0)))
-            triggered = stable_elapsed_ms >= self.stability_window_ms
+            stable_elapsed_ms, triggered = 0, False
         else:
-            self._reset_stability_window()
-            stable_elapsed_ms = 0
-            triggered = False
+            is_candidate = is_motion_stable and is_focused and doc_presence.is_present
+            stable_elapsed_ms, triggered = self._track_stability(frame, focus_score, is_candidate, now)
 
         return AutoTriggerStatus(
             motion_score=motion_score,
@@ -277,7 +277,7 @@ class FrameStabilityDetector:
             stable_elapsed_ms=stable_elapsed_ms,
             stability_window_ms=self.stability_window_ms,
             triggered=triggered,
-            is_warming_up=False,
+            is_warming_up=is_warming_up,
             is_document_present=doc_presence.is_present,
             document_area_ratio=doc_presence.area_ratio,
             document_aspect_ratio=doc_presence.aspect_ratio,

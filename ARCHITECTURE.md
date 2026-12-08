@@ -1,24 +1,25 @@
 # Architecture Overview
 
-This project follows the **Three-Tier Boundary Rule** with strict inward dependencies (`Application -> Adapters -> Ports -> Domain`).
+This project follows the **Boundary Architecture Rules** with strict inward dependencies (`CLI -> Application -> Adapters -> Ports -> Domain`).
 
 ## Layer Responsibilities
 
 1. **Domain (`src/domain/`)**: Pure business entities, ICAO Doc 9303 MRZ parsers (`TD1`, `TD2`, `TD3`), modulo-10 checksums, OCR-B twin heuristic correction, visual OCR hint extraction, deterministic cross-validation, and flat CSV row mapping. Zero I/O, zero network calls, zero computer-vision or ML runtime imports.
 2. **Ports (`src/ports/`)**: Abstract `typing.Protocol` contracts required by the application layer (`ImagePreprocessorPort`, `CameraCapturePort`, `OCREnginePort`, `MRZDetectorPort`, `LLMValidatorPort`, `ResultExporterPort`).
 3. **Adapters (`src/adapters/`)**: Concrete implementations for OpenCV/Pillow image I/O and preprocessing, UVC/USB camera capture (`cv2.VideoCapture`), RapidOCR (ONNX Runtime), FastMRZ, local-only Ollama (`httpx` restricted to loopback hosts), and UTF-8 BOM CSV file export.
-4. **Application & Entrypoints (`src/application/`, `main.py`)**: Orchestrates the MRZ-first multi-pass parsing pipeline (for both files and in-memory camera frames) and exposes the CLI entrypoint.
+4. **Application (`src/application/`)**: Orchestrates the MRZ-first multi-pass parsing pipeline (for both files and in-memory camera frames) and continuous standby loop gating on strict ICAO checksums. Depends purely on Ports and Domain.
+5. **CLI & Composition Root (`src/cli/`, `main.py`)**: Handles CLI argument parsing, console HUD formatting, JSON/CSV output writing, and composition root wiring.
 
 ## Dependency & Data Flow Diagram
 
 ```mermaid
 flowchart TD
-    CLI["Entrypoint / Composition Root: main.py"] --> APP["Application: src/application/parsing_pipeline.py"]
+    MAIN["Entrypoint: main.py"] --> CLI["CLI Layer: src/cli/*.py"]
+    CLI --> APP["Application: src/application/*.py"]
     CLI --> CV_ADAPT["Adapter: OpenCVPreprocessor"]
     CLI --> CAM_ADAPT["Adapter: OpenCVCameraAdapter"]
     CLI --> OCR_ADAPT["Adapter: RapidOCRAdapter"]
-    CLI --> MRZ_ADAPT["Adapter: FastMRZAdapter"]
-    CLI --> LLM_ADAPT["Adapter: OllamaLLMAdapter"]
+    CLI --> MRZ_ADAPT["FastMRZAdapter / OllamaLLMAdapter"]
     CLI --> EXP_ADAPT["Adapter: CSVResultExporter"]
 
     APP --> PORTS["Ports: src/ports/*.py"]
@@ -27,13 +28,10 @@ flowchart TD
     CV_ADAPT --> PORTS
     CAM_ADAPT --> PORTS
     OCR_ADAPT --> PORTS
-    MRZ_ADAPT --> PORTS
-    LLM_ADAPT --> PORTS
     EXP_ADAPT --> PORTS
 
     CV_ADAPT --> DOMAIN
     OCR_ADAPT --> DOMAIN
-    LLM_ADAPT --> DOMAIN
     EXP_ADAPT --> DOMAIN
     PORTS --> DOMAIN
 ```

@@ -15,6 +15,53 @@ from src.adapters.camera_auto_trigger import (
 )
 
 
+def _build_hud_state_text(status: AutoTriggerStatus) -> tuple[str, tuple[int, int, int]]:
+    if status.is_warming_up:
+        return "Auto-Trigger: Position passport inside frame...", (0, 215, 255)
+    if not status.is_document_present:
+        return "Document Gate: Place ID/Passport in frame (>20%, AR ~1.4/1.58)", (0, 165, 255)
+    if status.is_motion_stable and status.is_focused:
+        buffer_suffix = f" | {status.buffered_sharp_frames}f" if status.buffered_sharp_frames > 0 else ""
+        return (
+            f"Auto-Trigger: Hold steady ({status.stable_elapsed_ms}/{status.stability_window_ms} ms"
+            f"{buffer_suffix})",
+            (0, 255, 0),
+        )
+    if not status.is_focused and not status.is_motion_stable:
+        return "Auto-Trigger: Hold steady & focus document", (0, 140, 255)
+    if not status.is_focused:
+        return "Auto-Trigger: Out of focus (adjust distance/light)", (0, 140, 255)
+    return "Auto-Trigger: Motion detected (hold still)", (0, 140, 255)
+
+
+def _build_hud_metrics_text(
+    status: AutoTriggerStatus, motion_threshold: float, focus_threshold: float
+) -> str:
+    motion_str = f"{status.motion_score:.1f}" if math.isfinite(status.motion_score) else "--"
+    metrics_text = (
+        f"Focus: {status.focus_score:.0f} (min {focus_threshold:.0f}) | "
+        f"Motion: {motion_str} (max {motion_threshold:.1f})"
+    )
+    if status.is_document_present:
+        fmt = status.document_format_hint or "DOC"
+        ar_str = f"{status.document_aspect_ratio:.2f}" if status.document_aspect_ratio else "--"
+        doc_info = f"Doc: {fmt} ({status.document_area_ratio * 100:.0f}%, AR {ar_str})"
+    else:
+        reason = status.document_rejection_reason or "missing"
+        doc_info = f"Doc: None ({reason})"
+    return f"{metrics_text} | {doc_info}"
+
+
+def _draw_stability_progress_bar(display: np.ndarray, status: AutoTriggerStatus, w: int, h: int) -> None:
+    bar_x1, bar_x2 = 20, min(w - 20, 380)
+    bar_y1, bar_y2 = max(10, h - 68), max(22, h - 56)
+    cv2.rectangle(display, (bar_x1, bar_y1), (bar_x2, bar_y2), (80, 80, 80), 1)
+    if status.stability_window_ms > 0 and status.stable_elapsed_ms > 0:
+        ratio = min(1.0, status.stable_elapsed_ms / float(status.stability_window_ms))
+        fill_x = bar_x1 + int((bar_x2 - bar_x1) * ratio)
+        cv2.rectangle(display, (bar_x1, bar_y1), (fill_x, bar_y2), (0, 255, 0), -1)
+
+
 def draw_auto_trigger_hud(
     display: np.ndarray,
     status: AutoTriggerStatus,
@@ -23,51 +70,9 @@ def draw_auto_trigger_hud(
 ) -> tuple[int, int, int]:
     """Render live motion/focus metrics, consensus buffer count, and stability bar on preview."""
     h, w = display.shape[:2]
-    motion_str = f"{status.motion_score:.1f}" if math.isfinite(status.motion_score) else "--"
-    metrics_text = (
-        f"Focus: {status.focus_score:.0f} (min {focus_threshold:.0f}) | "
-        f"Motion: {motion_str} (max {motion_threshold:.1f})"
-    )
-
-    if status.is_warming_up:
-        guide_color = (0, 215, 255)
-        state_text = "Auto-Trigger: Position passport inside frame..."
-    elif not status.is_document_present:
-        guide_color = (0, 165, 255)
-        state_text = "Document Gate: Place ID/Passport in frame (>20%, AR ~1.4/1.58)"
-    elif status.is_motion_stable and status.is_focused:
-        guide_color = (0, 255, 0)
-        buffer_suffix = f" | {status.buffered_sharp_frames}f" if status.buffered_sharp_frames > 0 else ""
-        state_text = (
-            f"Auto-Trigger: Hold steady ({status.stable_elapsed_ms}/{status.stability_window_ms} ms"
-            f"{buffer_suffix})"
-        )
-    elif not status.is_focused and not status.is_motion_stable:
-        guide_color = (0, 140, 255)
-        state_text = "Auto-Trigger: Hold steady & focus document"
-    elif not status.is_focused:
-        guide_color = (0, 140, 255)
-        state_text = "Auto-Trigger: Out of focus (adjust distance/light)"
-    else:
-        guide_color = (0, 140, 255)
-        state_text = "Auto-Trigger: Motion detected (hold still)"
-
-    if status.is_document_present:
-        fmt = status.document_format_hint or "DOC"
-        ar_str = f"{status.document_aspect_ratio:.2f}" if status.document_aspect_ratio else "--"
-        doc_info = f"Doc: {fmt} ({status.document_area_ratio * 100:.0f}%, AR {ar_str})"
-    else:
-        reason = status.document_rejection_reason or "missing"
-        doc_info = f"Doc: None ({reason})"
-    metrics_text = f"{metrics_text} | {doc_info}"
-
-    bar_x1, bar_x2 = 20, min(w - 20, 380)
-    bar_y1, bar_y2 = max(10, h - 68), max(22, h - 56)
-    cv2.rectangle(display, (bar_x1, bar_y1), (bar_x2, bar_y2), (80, 80, 80), 1)
-    if status.stability_window_ms > 0 and status.stable_elapsed_ms > 0:
-        ratio = min(1.0, status.stable_elapsed_ms / float(status.stability_window_ms))
-        fill_x = bar_x1 + int((bar_x2 - bar_x1) * ratio)
-        cv2.rectangle(display, (bar_x1, bar_y1), (fill_x, bar_y2), (0, 255, 0), -1)
+    state_text, guide_color = _build_hud_state_text(status)
+    metrics_text = _build_hud_metrics_text(status, motion_threshold, focus_threshold)
+    _draw_stability_progress_bar(display, status, w, h)
 
     cv2.putText(
         display,

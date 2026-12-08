@@ -33,72 +33,46 @@ def split_series_and_number(
     return None, clean_num, clean_num
 
 
-def deterministic_validate(
-    document_type: DocumentType,
-    mrz: Optional[MRZData],
-    ocr_lines: list[str],
+def _validate_with_mrz(
+    mrz: MRZData,
     visual_hints: dict[str, Optional[str]],
 ) -> tuple[ExtractedFields, ValidationReport]:
-    """Perform pure deterministic cross-validation between MRZ (ICAO 9303) and visual OCR hints."""
-    _ = (document_type, ocr_lines)
     warnings: list[str] = []
-    corrections: list[str] = []
+    corrections = list(mrz.corrections) if mrz.corrections else []
 
-    if mrz is not None:
-        surname = mrz.surname
-        given_names = mrz.given_names
-        full_name = " ".join(part for part in [surname, given_names] if part) or None
-        nationality = mrz.nationality or mrz.issuing_country
-        dob = mrz.date_of_birth
-        series, number, full_num = split_series_and_number(
-            mrz.document_number, mrz.issuing_country, visual_hints
+    full_name = " ".join(part for part in [mrz.surname, mrz.given_names] if part) or None
+    nationality = mrz.nationality or mrz.issuing_country
+    dob = mrz.date_of_birth
+    series, number, full_num = split_series_and_number(mrz.document_number, mrz.issuing_country, visual_hints)
+
+    if not mrz.checksums_valid:
+        failed = [k for k, ok in mrz.checksum_details.items() if not ok]
+        warnings.append(f"MRZ checksum mismatch for: {', '.join(failed)}")
+
+    if dob and visual_hints.get("date_of_birth") and dob != visual_hints["date_of_birth"]:
+        warnings.append(
+            f"Date of birth differs between MRZ ({dob}) and visual OCR ({visual_hints['date_of_birth']})."
         )
-        mrz_raw = "\n".join(mrz.raw_lines)
-        if mrz.corrections:
-            corrections.extend(mrz.corrections)
+    if not dob and visual_hints.get("date_of_birth"):
+        dob = visual_hints["date_of_birth"]
+        corrections.append("Filled missing date_of_birth from visual OCR.")
 
-        if not mrz.checksums_valid:
-            failed = [k for k, ok in mrz.checksum_details.items() if not ok]
-            warnings.append(f"MRZ checksum mismatch for: {', '.join(failed)}")
-
-        if dob and visual_hints.get("date_of_birth") and dob != visual_hints["date_of_birth"]:
-            warnings.append(
-                f"Date of birth differs between MRZ ({dob}) and visual OCR ({visual_hints['date_of_birth']})."
-            )
-
-        if not dob and visual_hints.get("date_of_birth"):
-            dob = visual_hints["date_of_birth"]
-            corrections.append("Filled missing date_of_birth from visual OCR.")
-
-        valid_checks = sum(1 for ok in mrz.checksum_details.values() if ok)
-        total_checks = max(1, len(mrz.checksum_details))
-        confidence = round(0.4 + 0.6 * (valid_checks / total_checks), 3)
-        is_valid = mrz.checksums_valid and bool(full_name and dob and full_num)
-    else:
-        warnings.append("MRZ zone could not be extracted; falling back to visual OCR hints only.")
-        dob = visual_hints.get("date_of_birth")
-        series = visual_hints.get("document_series")
-        number = visual_hints.get("document_number")
-        full_num = f"{series}{number}" if series and number else number
-        surname = None
-        given_names = None
-        full_name = None
-        nationality = None
-        mrz_raw = None
-        confidence = 0.2 if (dob or full_num) else 0.0
-        is_valid = False
+    valid_checks = sum(1 for ok in mrz.checksum_details.values() if ok)
+    total_checks = max(1, len(mrz.checksum_details))
+    confidence = round(0.4 + 0.6 * (valid_checks / total_checks), 3)
+    is_valid = mrz.checksums_valid and bool(full_name and dob and full_num)
 
     fields = ExtractedFields(
         full_name=full_name,
-        surname=surname,
-        given_names=given_names,
+        surname=mrz.surname,
+        given_names=mrz.given_names,
         patronymic=None,
         nationality=nationality,
         date_of_birth=dob,
         document_series=series,
         document_number=number,
         full_document_number=full_num,
-        mrz_raw=mrz_raw,
+        mrz_raw="\n".join(mrz.raw_lines),
     )
     report = ValidationReport(
         is_valid=is_valid,
@@ -109,6 +83,50 @@ def deterministic_validate(
         corrections=corrections,
     )
     return fields, report
+
+
+def _validate_visual_only(
+    visual_hints: dict[str, Optional[str]],
+) -> tuple[ExtractedFields, ValidationReport]:
+    dob = visual_hints.get("date_of_birth")
+    series = visual_hints.get("document_series")
+    number = visual_hints.get("document_number")
+    full_num = f"{series}{number}" if series and number else number
+
+    fields = ExtractedFields(
+        full_name=None,
+        surname=None,
+        given_names=None,
+        patronymic=None,
+        nationality=None,
+        date_of_birth=dob,
+        document_series=series,
+        document_number=number,
+        full_document_number=full_num,
+        mrz_raw=None,
+    )
+    report = ValidationReport(
+        is_valid=False,
+        used_llm=False,
+        llm_model=None,
+        confidence=0.2 if (dob or full_num) else 0.0,
+        warnings=["MRZ zone could not be extracted; falling back to visual OCR hints only."],
+        corrections=[],
+    )
+    return fields, report
+
+
+def deterministic_validate(
+    document_type: DocumentType,
+    mrz: Optional[MRZData],
+    ocr_lines: list[str],
+    visual_hints: dict[str, Optional[str]],
+) -> tuple[ExtractedFields, ValidationReport]:
+    """Perform pure deterministic cross-validation between MRZ (ICAO 9303) and visual OCR hints."""
+    _ = (document_type, ocr_lines)
+    if mrz is not None:
+        return _validate_with_mrz(mrz, visual_hints)
+    return _validate_visual_only(visual_hints)
 
 
 def build_validation_prompt(
